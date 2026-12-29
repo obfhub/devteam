@@ -14,8 +14,10 @@
 ]]
 
 local Players = game:GetService("Players")
+local GuiService = game:GetService("GuiService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
 local Workspace = workspace
 local LocalPlayer = Players.LocalPlayer
 
@@ -173,39 +175,8 @@ local Controller = { Revision = 5 }
 local bindName = "StandalonePredictiveCameraLock"
 local lastStatus = "disabled"
 local lastStatusPrint = 0
-local scriptableCamera
-local previousCameraType
 local lockedCharacter
 local lastSearchTime = 0
-
-local function restoreCameraMode()
-	if
-		scriptableCamera
-		and scriptableCamera.Parent
-		and scriptableCamera.CameraType == Enum.CameraType.Scriptable
-		and previousCameraType
-	then
-		scriptableCamera.CameraType = previousCameraType
-	end
-	scriptableCamera = nil
-	previousCameraType = nil
-end
-
-local function takeCameraControl(camera)
-	if scriptableCamera == camera then
-		-- The game may change CameraType back to Custom during respawn or a
-		-- camera-mode refresh. Scriptable prevents PlayerModule:Update from
-		-- writing a competing CFrame while the lock owns this camera.
-		if camera.CameraType ~= Enum.CameraType.Scriptable then
-			camera.CameraType = Enum.CameraType.Scriptable
-		end
-		return
-	end
-	restoreCameraMode()
-	scriptableCamera = camera
-	previousCameraType = camera.CameraType
-	camera.CameraType = Enum.CameraType.Scriptable
-end
 
 function Controller:SetEnabled(enabled)
 	Config.Enabled = enabled == true
@@ -239,7 +210,6 @@ function Controller:SetEnabled(enabled)
 					or "no eligible visible target"
 				if not targetStillValid then
 					lockedCharacter = nil
-					restoreCameraMode()
 				end
 				if Config.Debug and now - lastStatusPrint >= 1 then
 					lastStatusPrint = now
@@ -250,7 +220,6 @@ function Controller:SetEnabled(enabled)
 
 			lastStatus = "holding target"
 			lockedCharacter = selected.Character
-			takeCameraControl(camera)
 			local origin = camera.CFrame.Position
 			local part = selected.Part
 			local aimPoint = part.Position
@@ -261,13 +230,22 @@ function Controller:SetEnabled(enabled)
 				aimPoint += velocity * time
 			end
 
-			local desired = CFrame.lookAt(origin, aimPoint, Vector3.yAxis)
-			local alpha = 1 - math.exp(-math.max(Config.Smoothness, 0) * math.max(dt, 0))
-			local current = camera.CFrame
-			local dot = math.clamp(current.LookVector:Dot(desired.LookVector), -1, 1)
-			local angle = math.acos(dot)
-			if angle > math.rad(0.025) then
-				camera.CFrame = current:Lerp(desired, alpha)
+			local mouseMove = mousemoverel
+			if type(mouseMove) ~= "function" then
+				lastStatus = "mousemoverel unavailable; executor required"
+				return
+			end
+
+			local screenPoint, onScreen = camera:WorldToViewportPoint(aimPoint)
+			if onScreen and screenPoint.Z > 0 then
+				local inset = GuiService:GetGuiInset()
+				local mousePosition = UserInputService:GetMouseLocation() - inset
+				local alpha = 1 - math.exp(-math.max(Config.Smoothness, 0) * math.max(dt, 0))
+				local deltaX = (screenPoint.X - mousePosition.X) * alpha
+				local deltaY = (screenPoint.Y - mousePosition.Y) * alpha
+				if math.abs(deltaX) + math.abs(deltaY) > 0.05 then
+					pcall(mouseMove, deltaX, deltaY)
+				end
 			end
 		end)
 		if Config.Debug then
@@ -276,7 +254,6 @@ function Controller:SetEnabled(enabled)
 	else
 		RunService:UnbindFromRenderStep(bindName)
 		lockedCharacter = nil
-		restoreCameraMode()
 		lastStatus = "disabled"
 		if Config.Debug then
 			print("[CameraLock] disabled")
