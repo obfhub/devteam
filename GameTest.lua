@@ -1797,9 +1797,9 @@ end)
 -- its hooks only on first enable and returns a controller for later UI changes.
 local aimController
 local aimToggle
-local aimSettings = {FOV = 20, Lead = true, Players = true, Bots = true, TeamCheck = false, ShowFOV = true, PracticeNoViewTest = false}
+local aimSettings = {FOV = 20, Lead = true, Players = true, Bots = true, TeamCheck = false, ShowFOV = true, ShowTarget = false, PracticeNoViewTest = false}
 -- Pin the controller revision so the menu cannot fetch an older cached main-branch file.
-local AIM_SOURCE = "https://raw.githubusercontent.com/obfhub/devteam/cc53bff/silent_aim_v4.lua"
+local AIM_SOURCE = "https://raw.githubusercontent.com/obfhub/devteam/b44ce85/silent_aim_v4.lua"
 local recoilController
 local recoilToggle
 local RECOIL_SOURCE = "https://raw.githubusercontent.com/obfhub/devteam/refs/heads/main/no_recoil.lua"
@@ -1844,6 +1844,63 @@ end
 
 Library:Connection(RunService2.RenderStepped, updateAimCircle)
 
+local aimTargetHighlight
+local aimTargetTag
+local aimTargetText
+local nextAimTargetRefresh = 0
+local function clearAimTargetMarker()
+    if aimTargetHighlight then aimTargetHighlight.Adornee = nil end
+    if aimTargetTag then
+        aimTargetTag.Adornee = nil
+        aimTargetTag.Enabled = false
+    end
+end
+
+local function updateAimTargetMarker()
+    if not aimActive or not aimSettings.ShowTarget or not aimController then
+        clearAimTargetMarker()
+        return
+    end
+    local now = os.clock()
+    if now < nextAimTargetRefresh then return end
+    nextAimTargetRefresh = now + 0.12
+    local ok, target, distance = pcall(aimController.GetSelectedTarget, aimController)
+    if not ok or not target or not target.Parent then
+        clearAimTargetMarker()
+        return
+    end
+    local part = target:FindFirstChild("Head") or target:FindFirstChild("HumanoidRootPart")
+    if not part then
+        clearAimTargetMarker()
+        return
+    end
+    if not aimTargetTag then
+        aimTargetHighlight = create("Highlight", {
+            Parent = CoreGui2, DepthMode = Enum.HighlightDepthMode.Occluded,
+            FillColor = Color3.fromRGB(255, 0, 242), FillTransparency = 0.88,
+            OutlineColor = Color3.fromRGB(255, 255, 255), OutlineTransparency = 0,
+        })
+        aimTargetTag = create("BillboardGui", {
+            Parent = CoreGui2, Name = "ObfHub_AimTarget",
+            Size = UDim2.fromOffset(184, 28),
+            StudsOffsetWorldSpace = Vector3.new(0, 1.1, 0), AlwaysOnTop = false,
+        })
+        aimTargetText = create("TextLabel", {
+            Parent = aimTargetTag, Size = UDim2.fromScale(1, 1),
+            BackgroundColor3 = Color3.fromRGB(18, 18, 22),
+            BackgroundTransparency = 0.15, BorderSizePixel = 0,
+            Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = WHITE,
+            TextTruncate = Enum.TextTruncate.AtEnd,
+        })
+        create("UIStroke", {Parent = aimTargetText, Color = Color3.fromRGB(255, 0, 242), Thickness = 1})
+    end
+    aimTargetHighlight.Adornee = target
+    aimTargetTag.Adornee = part
+    aimTargetTag.Enabled = true
+    aimTargetText.Text = string.format("%s  ·  %dm", target.Name, math.floor((distance or 0) + 0.5))
+end
+Library:Connection(RunService2.RenderStepped, updateAimTargetMarker)
+
 local function setAimEnabled(enabled)
     if not enabled then
         aimActive = false
@@ -1861,8 +1918,8 @@ local function setAimEnabled(enabled)
                 "[ObfHub] silent_aim_v4.lua did not return a controller")
             assert(type(controller.SetTeamCheck) == "function",
                 "[ObfHub] An older Silent Aim controller is installed in this client session; rejoin to use Team Check")
-            assert(controller.Revision == 4 and type(controller.SetPracticeNoViewTest) == "function",
-                "[ObfHub] An older Silent Aim controller is installed in this client session; rejoin for revision 4")
+            assert(controller.Revision == 5 and type(controller.GetSelectedTarget) == "function",
+                "[ObfHub] An older Silent Aim controller is installed in this client session; rejoin for revision 5")
             aimController = controller
         end
         aimController:SetFOV(aimSettings.FOV)
@@ -2052,6 +2109,12 @@ AimSection:Toggle({Name = "Show FOV Circle", Flag = "GameTest_AimShowFOV", Defau
     Callback = function(value)
         aimSettings.ShowFOV = value
         updateAimCircle()
+    end})
+AimSection:Toggle({Name = "Show Selected Target", Flag = "GameTest_AimShowTarget", Default = false,
+    Callback = function(value)
+        aimSettings.ShowTarget = value
+        nextAimTargetRefresh = 0
+        if not value then clearAimTargetMarker() end
     end})
 AimSection:Toggle({Name = "Team Check", Flag = "GameTest_AimTeamCheck", Default = false,
     Callback = function(value)
