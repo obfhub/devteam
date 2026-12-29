@@ -83,7 +83,7 @@ local distances = drawing.Distances
 local weapons = drawing.Weapons
 local inventory = drawing.Inventory
 local lootConfig = {
-    Enabled = false, MaxDistance = 150, ShowDistance = true, ShowIcons = true,
+    Enabled = false, MaxDistance = 150, ShowDistance = true, ShowIcons = true, SmartLoot = false,
     Categories = {Weapons = true, Ammo = true, Gear = true, Attachments = true, Medical = true, Throwables = true, Other = true},
 }
 local supplyCrates = {Enabled = true, MaxDistance = 1500}
@@ -173,12 +173,16 @@ local function getTeamId(character)
     return nil
 end
 
-local function getLocalTeamId()
+local function getLocalCharacter()
     local character = lplayer.Character
     if liveFolder and (not character or character.Parent ~= liveFolder) then
         character = liveFolder:FindFirstChild(lplayer.Name) or character
     end
-    return getTeamId(character)
+    return character
+end
+
+local function getLocalTeamId()
+    return getTeamId(getLocalCharacter())
 end
 
 local function itemName(value)
@@ -581,11 +585,11 @@ local nextLootRefresh = 0
 local lootTrackOrder = 0
 local LOOT_REFRESH_INTERVAL = 0.1
 local STUDS_PER_METER = 3.5714285714
-local LOOT_CARD_HEIGHT = 24
-local LOOT_CARD_PADDING = 6
-local LOOT_ICON_WIDTH = 18
-local LOOT_ICON_SLOT = 26
-local LOOT_DISTANCE_WIDTH = 42
+local LOOT_LABEL_HEIGHT = 34
+local LOOT_LABEL_PADDING = 2
+local LOOT_ICON_WIDTH = 34
+local LOOT_ICON_SLOT = 38
+local LOOT_DISTANCE_WIDTH = 39
 local LOOT_NAME_LIMIT = 135
 local LOOT_FONT = Enum.Font.GothamMedium
 local LOOT_TEXT_SIZE = 12
@@ -594,7 +598,7 @@ local LOOT_HELPERS = {LootGlow = true, LootHighlight = true}
 local MAX_LOOT_PREVIEWS = 24
 local MAX_NEW_LOOT_PREVIEWS = 4
 local LOOT_ICON_SIZE = UDim2.fromOffset(LOOT_ICON_WIDTH, LOOT_ICON_WIDTH)
-local LOOT_ICON_POSITION = UDim2.new(0, 5, 0.5, 0)
+local LOOT_ICON_POSITION = UDim2.new(0, 0, 0.5, 0)
 local LOOT_ICON_ANCHOR = Vector2.new(0, 0.5)
 local PREVIEW_FOV = 35
 local PREVIEW_VIEW = Vector3.new(1, 0.75, 1).Unit
@@ -641,6 +645,207 @@ local function getLootItemId(model)
     local gearType, level = armorIdentity(name)
     if gearType and level then return gearType .. tostring(level) end
     return lootIconNames[lootIconKey(name)] or name
+end
+
+local SMART_LOOT_TARGETS = {
+    Bandage = 5, FirstAid = 2, MedKit = 1, EnergyDrink = 2, Painkiller = 2, Adrenaline = 1,
+    Ammo_556 = 60, Ammo_762 = 60, Ammo_9mm = 50, Ammo_45 = 50, Ammo_12g = 12,
+    Ammo_300 = 10, Ammo_57 = 50, Ammo_50 = 10, Bolt_Crossbow = 5, FlareRound = 1,
+}
+local SMART_GUNS = {}
+local function addSmartGuns(slot, tier, ammo, ids)
+    local rule = {Slot = slot, Tier = tier, Ammo = ammo}
+    for _, id in ipairs(ids) do SMART_GUNS[id] = rule end
+end
+addSmartGuns("Primary", 3, "Ammo_556", {"AUG", "M249"})
+addSmartGuns("Primary", 3, "Ammo_762", {"Groza", "Mk14"})
+addSmartGuns("Primary", 3, "Ammo_300", {"AWM"})
+addSmartGuns("Primary", 2, "Ammo_556", {"HK416", "SCARL", "Mini14"})
+addSmartGuns("Primary", 2, "Ammo_762", {"AKM", "BerylM762", "SKS", "SLR", "Kar98k", "M24"})
+addSmartGuns("Primary", 2, "Ammo_12g", {"DBS", "S12K"})
+addSmartGuns("Primary", 1, "Ammo_556", {"M16A4"})
+addSmartGuns("Primary", 1, "Ammo_9mm", {"Vector", "MicroUZI", "VSS"})
+addSmartGuns("Primary", 1, "Ammo_45", {"UMP45", "Tommy"})
+addSmartGuns("Primary", 1, "Ammo_12g", {"S1897", "S686"})
+addSmartGuns("Primary", 1, "Bolt_Crossbow", {"Crossbow"})
+addSmartGuns("Sidearm", 2, "Ammo_9mm", {"P18C"})
+addSmartGuns("Sidearm", 1, "Ammo_9mm", {"P92"})
+addSmartGuns("Sidearm", 1, "Ammo_762", {"R1895"})
+addSmartGuns("Sidearm", 3, "FlareRound", {"FlareGun"})
+
+local smartLootState = {NextRead = 0}
+local smartCountFields = {"Count", "Quantity", "Amount", "StackCount"}
+
+local function parseLootCount(value)
+    if type(value) == "string" then
+        value = tonumber((value:gsub("<[^>]*>", ""):gsub(",", ""):match("^%s*[xX]?%s*(%d+)%s*[xX]?%s*$")))
+    end
+    if type(value) == "number" and value >= 0 and value < math.huge then return value end
+    return nil
+end
+
+local function smartItemId(value)
+    local name = itemName(value)
+    return name and lootIconNames[lootIconKey(name)] or nil
+end
+
+local function readBackpackCounts(playerGui, previousRows)
+    local gui = playerGui and playerGui:FindFirstChild("UI_Inventory")
+    local root = gui and gui:FindFirstChild("Root")
+    local right = root and root:FindFirstChild("Right")
+    local backpack = right and right:FindFirstChild("Backpack")
+    local rows = backpack and backpack:FindFirstChild("ScrollingFrame")
+    if not rows then return nil end
+    if previousRows ~= rows and (not gui.Enabled or (root:IsA("GuiObject") and not root.Visible)) then return nil end
+
+    local counts, unknown = {}, {}
+    for _, row in ipairs(rows:GetChildren()) do
+        if not row:IsA("GuiObject") or not row.Visible then continue end
+        local id = smartItemId(readField(row, "ItemId") or readField(row, "ItemID") or readField(row, "ItemName") or row.Name)
+        local count, fallbackCount, numericLabels = nil, nil, 0
+        local ambiguous = false
+        for _, field in ipairs(smartCountFields) do
+            count = parseLootCount(readField(row, field))
+            if count ~= nil then break end
+        end
+        for _, label in ipairs(row:GetDescendants()) do
+            if not (label:IsA("TextLabel") or label:IsA("TextButton")) or not label.Visible then continue end
+            local candidate = smartItemId(label.Text)
+            if candidate then
+                if id and id ~= candidate then ambiguous = true end
+                id = id or candidate
+            end
+            local value = parseLootCount(label.Text)
+            if value ~= nil then
+                numericLabels += 1
+                fallbackCount = value
+                local field = label.Name:lower()
+                if field == "count" or field == "quantity" or field == "amount" or field == "stackcount" then count = count or value end
+            end
+        end
+        if ambiguous or not SMART_LOOT_TARGETS[id] then continue end
+        if count == nil and numericLabels == 1 then count = fallbackCount end
+        if count ~= nil then counts[id] = (counts[id] or 0) + count else unknown[id] = true end
+    end
+    for id in pairs(unknown) do counts[id] = nil end
+    return rows, counts
+end
+
+local reserveLabelNames = {reserve = true, reserveammo = true, ammoreserve = true, reservecount = true, spareammo = true}
+
+local function readHudReserve(playerGui, active)
+    local hud = playerGui and playerGui:FindFirstChild("UI_HUD")
+    local root = hud and hud:FindFirstChild("Root")
+    local weapon = root and root:FindFirstChild("Weapon")
+    if not weapon or not hud.Enabled or not weapon.Visible then return nil end
+
+    local reserve, uniquelyIdentified = nil, true
+    for _, label in ipairs(weapon:GetDescendants()) do
+        if not label:IsA("TextLabel") or not label.Visible then continue end
+        local key = lootIconKey(label.Name)
+        local amount
+        if reserveLabelNames[key] then
+            amount = parseLootCount((label.Text:gsub("^%s*/%s*", "")))
+        elseif key == "ammo" or key == "ammocount" then
+            amount = parseLootCount((label.Text:gsub("<[^>]*>", ""):match("%d+%s*/%s*(%d[%d,]*)%s*$")))
+        end
+        if amount == nil then continue end
+
+        local ancestor = label.Parent
+        local slotItem, shown
+        shown = true
+        while ancestor and ancestor ~= weapon do
+            if ancestor:IsA("GuiObject") and not ancestor.Visible then shown = false; break end
+            slotItem = slotItem or smartItemId(readField(ancestor, "ItemId") or readField(ancestor, "WeaponId"))
+            ancestor = ancestor.Parent
+        end
+        if not shown or (slotItem and slotItem ~= active) then continue end
+        if slotItem == active then return amount end
+        if reserve ~= nil and reserve ~= amount then uniquelyIdentified = false end
+        reserve = amount
+    end
+    return uniquelyIdentified and reserve or nil
+end
+
+local function refreshSmartLoot(now)
+    if not lootConfig.SmartLoot or not lootConfig.Enabled then return nil end
+    local character = getLocalCharacter()
+    local state = smartLootState
+    if state.Character ~= character then
+        state.Character, state.BackpackRows, state.Loadout = character, nil, nil
+        state.NextRead = 0
+    end
+    if not character then return nil end
+    if now < state.NextRead then return state.Loadout end
+    state.NextRead = now + 0.35
+
+    local snapshot = {Gear = {}, Owned = {}, Ammo = {}, BestTier = {}, Counts = {}}
+    local function addGun(id)
+        local rule = SMART_GUNS[id]
+        if not rule or snapshot.Owned[id] then return end
+        snapshot.Owned[id] = true
+        snapshot.Ammo[rule.Ammo] = true
+        snapshot.BestTier[rule.Slot] = math.max(snapshot.BestTier[rule.Slot] or 0, rule.Tier)
+    end
+    for _, name in ipairs(getInventory(character)) do
+        local kind, level = armorIdentity(name)
+        if kind and level then snapshot.Gear[kind] = level end
+        addGun(smartItemId(name))
+    end
+    local backpack = lplayer:FindFirstChildOfClass("Backpack")
+    if backpack then
+        for _, tool in ipairs(backpack:GetChildren()) do
+            if tool:IsA("Tool") then addGun(smartItemId(tool.Name)) end
+        end
+    end
+    local active = smartItemId(getEquipped(character))
+    addGun(active)
+    local rule = SMART_GUNS[active]
+    local activeWeapon = active and (character:FindFirstChild(active) or (backpack and backpack:FindFirstChild(active)))
+    if rule then
+        local declaredAmmo = smartItemId(readField(activeWeapon, "AmmoType") or readField(activeWeapon, "AmmoId")
+            or readField(character, "AmmoType") or readField(character, "AmmoId"))
+        snapshot.ActiveAmmo = LOOT_CATEGORY[declaredAmmo] == "Ammo" and declaredAmmo or rule.Ammo
+    end
+
+    local playerGui = lplayer:FindFirstChildOfClass("PlayerGui")
+    local rows, counts = readBackpackCounts(playerGui, state.BackpackRows)
+    state.BackpackRows = rows
+    local items = character:FindFirstChild("Inventory")
+    local ammo = character:FindFirstChild("ReserveAmmo") or character:FindFirstChild("Ammo")
+    for id in pairs(SMART_LOOT_TARGETS) do
+        local amount = parseLootCount(readField(character, id) or readField(character, id .. "Count"))
+        amount = amount or parseLootCount(readField(ammo, id) or readField(items, id))
+        snapshot.Counts[id] = amount or (counts and counts[id])
+    end
+    if snapshot.ActiveAmmo then
+        local reserve = parseLootCount(readField(activeWeapon, "ReserveAmmo") or readField(activeWeapon, "AmmoReserve")
+            or readField(character, "ReserveAmmo") or readField(character, "AmmoReserve"))
+        reserve = reserve or readHudReserve(playerGui, active)
+        if reserve ~= nil then snapshot.Counts[snapshot.ActiveAmmo] = reserve end
+    end
+    state.Loadout = snapshot
+    return snapshot
+end
+
+local function smartLootMatches(entry, snapshot)
+    if not snapshot then return true end
+    local id, category = entry.ItemId, entry.Category
+    if category == "Gear" then
+        local kind, level = armorIdentity(id)
+        return not kind or not level or level >= (snapshot.Gear[kind] or 0)
+    end
+    if category == "Weapons" then
+        local rule = SMART_GUNS[id]
+        if not rule or snapshot.Owned[id] then return true end
+        return rule.Tier > (snapshot.BestTier[rule.Slot] or 0)
+    end
+    if category == "Ammo" then
+        if snapshot.ActiveAmmo and id ~= snapshot.ActiveAmmo then return false end
+        if not snapshot.ActiveAmmo and next(snapshot.Ammo) and not snapshot.Ammo[id] then return false end
+    end
+    local count, threshold = snapshot.Counts[id], SMART_LOOT_TARGETS[id]
+    return count == nil or threshold == nil or count < threshold
 end
 
 local function loadLootIconModule(root, path)
@@ -903,6 +1108,7 @@ local function refreshLootEntries(cameraPosition, now)
     local range = lootConfig.MaxDistance * STUDS_PER_METER
     local rangeSquared = range * range
     local crateRangeSquared = (supplyCrates.MaxDistance * STUDS_PER_METER) ^ 2
+    local smartLoot = refreshSmartLoot(now)
     for model, entry in pairs(trackedLoot) do
         if model.Parent ~= entry.Folder then hideLoot(entry); continue end
         local isCrate = entry.IsCrate
@@ -915,6 +1121,7 @@ local function refreshLootEntries(cameraPosition, now)
         end
         local shouldShow = if isCrate then supplyCrates.Enabled and entry.Name == "SupplyCrate"
             else lootConfig.Enabled and not LOOT_HELPERS[entry.Name] and lootConfig.Categories[entry.Category]
+                and smartLootMatches(entry, smartLoot)
         if not shouldShow then hideLoot(entry); continue end
         local root = entry.Root
         if (not root or (root ~= model and not root:IsDescendantOf(model))) and now >= entry.NextRootCheck then
@@ -929,14 +1136,14 @@ local function refreshLootEntries(cameraPosition, now)
 
         if not entry.NameWidth then
             local plainName = entry.DisplayName:gsub("<[^>]*>", "")
-            local bounds = lootTextService:GetTextSize(plainName, LOOT_TEXT_SIZE, LOOT_FONT, Vector2.new(1000, LOOT_CARD_HEIGHT))
+            local bounds = lootTextService:GetTextSize(plainName, LOOT_TEXT_SIZE, LOOT_FONT, Vector2.new(1000, LOOT_LABEL_HEIGHT))
             entry.NameWidth = math.clamp(math.ceil(bounds.X) + 1, 1, LOOT_NAME_LIMIT)
         end
         entry.DistanceSquared = distanceSquared
         entry.Distance = (isCrate or lootConfig.ShowDistance) and math.floor(math.sqrt(distanceSquared) / STUDS_PER_METER) or nil
         entry.HeightOffset = Vector3.new(0, root.Size.Y * 0.5 + 0.15, 0)
-        entry.TextInset = lootConfig.ShowIcons and LOOT_ICON_SLOT or LOOT_CARD_PADDING
-        entry.CardWidth = entry.TextInset + entry.NameWidth + (entry.Distance and LOOT_DISTANCE_WIDTH or LOOT_CARD_PADDING)
+        entry.TextInset = lootConfig.ShowIcons and LOOT_ICON_SLOT or LOOT_LABEL_PADDING
+        entry.CardWidth = entry.TextInset + entry.NameWidth + (entry.Distance and LOOT_DISTANCE_WIDTH or LOOT_LABEL_PADDING)
         table.insert(nearbyLoot, entry)
     end
     table.sort(nearbyLoot, function(left, right)
@@ -949,25 +1156,21 @@ end
 local function createLootLabel(entry)
     local label = create("Frame", {
         Parent = getLootGui(), AnchorPoint = Vector2.new(0.5, 1),
-        BorderSizePixel = 0, BackgroundColor3 = Color3.fromRGB(20, 23, 27),
-        BackgroundTransparency = 0.12, Visible = false,
-    })
-    create("UICorner", {Parent = label, CornerRadius = UDim.new(0, 5)})
-    create("UIStroke", {
-        Parent = label, Color = entry.IsCrate and Color3.fromRGB(238, 174, 69) or Color3.fromRGB(92, 102, 114),
-        Transparency = entry.IsCrate and 0.2 or 0.57, Thickness = 1,
+        BorderSizePixel = 0, BackgroundTransparency = 1, Visible = false,
     })
     entry.Label = label
     entry.NameLabel = create("TextLabel", {
         Parent = label, BackgroundTransparency = 1,
         Font = LOOT_FONT, TextSize = LOOT_TEXT_SIZE,
         TextColor3 = entry.IsCrate and Color3.fromRGB(255, 213, 145) or Color3.fromRGB(242, 244, 247),
+        TextStrokeColor3 = BLACK, TextStrokeTransparency = 0.22,
         Text = "", TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, RichText = true,
     })
     entry.DistanceLabel = create("TextLabel", {
-        Parent = label, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -LOOT_CARD_PADDING, 0, 0),
-        Size = UDim2.fromOffset(LOOT_DISTANCE_WIDTH - 8, LOOT_CARD_HEIGHT), BackgroundTransparency = 1,
-        Font = LOOT_FONT, TextSize = 10, TextColor3 = Color3.fromRGB(158, 168, 179), Text = "",
+        Parent = label, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -LOOT_LABEL_PADDING, 0, 0),
+        Size = UDim2.fromOffset(LOOT_DISTANCE_WIDTH - 8, LOOT_LABEL_HEIGHT), BackgroundTransparency = 1,
+        Font = LOOT_FONT, TextSize = 10, TextColor3 = Color3.fromRGB(209, 215, 224), Text = "",
+        TextStrokeColor3 = BLACK, TextStrokeTransparency = 0.24,
         TextXAlignment = Enum.TextXAlignment.Right, Visible = false,
     })
 end
@@ -986,12 +1189,12 @@ local function drawLoot(entry, camera, now)
     end
     if entry.RenderedWidth ~= entry.CardWidth then
         entry.RenderedWidth = entry.CardWidth
-        entry.Label.Size = UDim2.fromOffset(entry.CardWidth, LOOT_CARD_HEIGHT)
+        entry.Label.Size = UDim2.fromOffset(entry.CardWidth, LOOT_LABEL_HEIGHT)
     end
     if entry.RenderedInset ~= entry.TextInset or entry.RenderedNameWidth ~= entry.NameWidth then
         entry.RenderedInset, entry.RenderedNameWidth = entry.TextInset, entry.NameWidth
         entry.NameLabel.Position = UDim2.fromOffset(entry.TextInset, 0)
-        entry.NameLabel.Size = UDim2.fromOffset(entry.NameWidth, LOOT_CARD_HEIGHT)
+        entry.NameLabel.Size = UDim2.fromOffset(entry.NameWidth, LOOT_LABEL_HEIGHT)
     end
     if entry.RenderedName ~= entry.DisplayName then
         entry.RenderedName = entry.DisplayName
@@ -1722,6 +1925,12 @@ LootSection:Toggle({ Name = "Show Loot Distance", Flag = "GameTest_LootShowDista
     Callback = function(value) lootConfig.ShowDistance = value; nextLootRefresh = 0 end })
 LootSection:Toggle({ Name = "Show Loot Icons", Flag = "GameTest_LootIcons", Default = true,
     Callback = function(value) lootConfig.ShowIcons = value; nextLootRefresh = 0 end })
+LootSection:Toggle({Name = "Smart Loot", Flag = "GameTest_SmartLoot", Default = false,
+    Callback = function(value)
+        lootConfig.SmartLoot = value
+        smartLootState.NextRead = 0
+        nextLootRefresh = 0
+    end})
 for _, category in ipairs({"Weapons", "Ammo", "Gear", "Attachments", "Medical", "Throwables", "Other"}) do
     local name = category
     LootFilters:Toggle({ Name = name, Flag = "GameTest_Loot_" .. name, Default = true,
