@@ -99,6 +99,8 @@ local SPECIAL_NAME = "ObfHub"
 local WHITE = Color3.fromRGB(255, 255, 255)
 local BLACK = Color3.fromRGB(0, 0, 0)
 local BOT_CHAMS = Color3.fromRGB(255, 255, 0)
+local AIM_SELECTED_COLOR = Color3.fromRGB(0, 220, 205)
+local aimSelectedCharacter
 local LEVEL_COLORS = { [1] = "rgb(0, 255, 0)", [2] = "rgb(255, 255, 0)", [3] = "rgb(255, 0, 0)" }
 local inventoryPanel = {Rows = {}, NextRefresh = 0}
 local getInventoryItemArtwork
@@ -1405,7 +1407,7 @@ function PlayerESP:ApplyStyle()
     local e = self.elements
     local bottomDistance = distances.Enabled and distances.Position == "Bottom"
     e.Name.Visible = names.Enabled
-    e.Name.TextColor3 = names.RGB
+    e.Name.TextColor3 = self.character == aimSelectedCharacter and AIM_SELECTED_COLOR or names.RGB
     e.Distance.Visible = bottomDistance
     e.Distance.TextColor3 = distances.RGB
     e.Weapon.Visible = weapons.Enabled
@@ -1598,6 +1600,12 @@ function PlayerESP:Step(root, screen, distance, health, maxHealth)
     if not self.container then self:CreateElements() end
     if self.styleVersion ~= styleVersion then self:ApplyStyle() end
     local e = self.elements
+    local selected = self.character == aimSelectedCharacter
+    if self.selectedTint ~= selected then
+        self.selectedTint = selected
+        e.Name.TextColor3 = selected and AIM_SELECTED_COLOR or names.RGB
+        self.lastChamsVisible = nil
+    end
 
     if not self.visible then
         self.visible = true
@@ -1629,8 +1637,8 @@ function PlayerESP:Step(root, screen, distance, health, maxHealth)
         local isVisible = not chams.VisibleCheck or self.lineVisible == true
         if self.lastChamsVisible ~= isVisible then
             self.lastChamsVisible = isVisible
-            local fillColor = self.player and chams.FillRGB or BOT_CHAMS
-            local outlineColor = self.player and chams.OutlineRGB or BOT_CHAMS
+            local fillColor = selected and AIM_SELECTED_COLOR or (self.player and chams.FillRGB or BOT_CHAMS)
+            local outlineColor = selected and AIM_SELECTED_COLOR or (self.player and chams.OutlineRGB or BOT_CHAMS)
             e.Chams.FillColor = isVisible and fillColor or WHITE
             e.Chams.OutlineColor = isVisible and outlineColor or WHITE
         end
@@ -1799,7 +1807,7 @@ local aimController
 local aimToggle
 local aimSettings = {FOV = 20, Lead = true, Players = true, Bots = true, TeamCheck = false, ShowFOV = true, ShowTarget = false, PracticeNoViewTest = false}
 -- Pin the controller revision so the menu cannot fetch an older cached main-branch file.
-local AIM_SOURCE = "https://raw.githubusercontent.com/obfhub/devteam/b44ce85/silent_aim_v4.lua"
+local AIM_SOURCE = "https://raw.githubusercontent.com/obfhub/devteam/76d1a3d/silent_aim_v4.lua"
 local recoilController
 local recoilToggle
 local RECOIL_SOURCE = "https://raw.githubusercontent.com/obfhub/devteam/refs/heads/main/no_recoil.lua"
@@ -1844,62 +1852,23 @@ end
 
 Library:Connection(RunService2.RenderStepped, updateAimCircle)
 
-local aimTargetHighlight
-local aimTargetTag
-local aimTargetText
 local nextAimTargetRefresh = 0
-local function clearAimTargetMarker()
-    if aimTargetHighlight then aimTargetHighlight.Adornee = nil end
-    if aimTargetTag then
-        aimTargetTag.Adornee = nil
-        aimTargetTag.Enabled = false
-    end
+local function clearSelectedTarget()
+    aimSelectedCharacter = nil
 end
 
-local function updateAimTargetMarker()
+local function updateSelectedTarget()
     if not aimActive or not aimSettings.ShowTarget or not aimController then
-        clearAimTargetMarker()
+        clearSelectedTarget()
         return
     end
     local now = os.clock()
     if now < nextAimTargetRefresh then return end
     nextAimTargetRefresh = now + 0.12
-    local ok, target, distance = pcall(aimController.GetSelectedTarget, aimController)
-    if not ok or not target or not target.Parent then
-        clearAimTargetMarker()
-        return
-    end
-    local part = target:FindFirstChild("Head") or target:FindFirstChild("HumanoidRootPart")
-    if not part then
-        clearAimTargetMarker()
-        return
-    end
-    if not aimTargetTag then
-        aimTargetHighlight = create("Highlight", {
-            Parent = CoreGui2, DepthMode = Enum.HighlightDepthMode.Occluded,
-            FillColor = Color3.fromRGB(255, 0, 242), FillTransparency = 0.88,
-            OutlineColor = Color3.fromRGB(255, 255, 255), OutlineTransparency = 0,
-        })
-        aimTargetTag = create("BillboardGui", {
-            Parent = CoreGui2, Name = "ObfHub_AimTarget",
-            Size = UDim2.fromOffset(184, 28),
-            StudsOffsetWorldSpace = Vector3.new(0, 1.1, 0), AlwaysOnTop = false,
-        })
-        aimTargetText = create("TextLabel", {
-            Parent = aimTargetTag, Size = UDim2.fromScale(1, 1),
-            BackgroundColor3 = Color3.fromRGB(18, 18, 22),
-            BackgroundTransparency = 0.15, BorderSizePixel = 0,
-            Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = WHITE,
-            TextTruncate = Enum.TextTruncate.AtEnd,
-        })
-        create("UIStroke", {Parent = aimTargetText, Color = Color3.fromRGB(255, 0, 242), Thickness = 1})
-    end
-    aimTargetHighlight.Adornee = target
-    aimTargetTag.Adornee = part
-    aimTargetTag.Enabled = true
-    aimTargetText.Text = string.format("%s  ·  %dm", target.Name, math.floor((distance or 0) + 0.5))
+    local ok, target = pcall(aimController.GetSelectedTarget, aimController)
+    aimSelectedCharacter = ok and target and target.Parent and target or nil
 end
-Library:Connection(RunService2.RenderStepped, updateAimTargetMarker)
+Library:Connection(RunService2.RenderStepped, updateSelectedTarget)
 
 local function setAimEnabled(enabled)
     if not enabled then
@@ -1918,8 +1887,8 @@ local function setAimEnabled(enabled)
                 "[ObfHub] silent_aim_v4.lua did not return a controller")
             assert(type(controller.SetTeamCheck) == "function",
                 "[ObfHub] An older Silent Aim controller is installed in this client session; rejoin to use Team Check")
-            assert(controller.Revision == 5 and type(controller.GetSelectedTarget) == "function",
-                "[ObfHub] An older Silent Aim controller is installed in this client session; rejoin for revision 5")
+            assert(controller.Revision == 6 and type(controller.GetSelectedTarget) == "function",
+                "[ObfHub] An older Silent Aim controller is installed in this client session; rejoin for revision 6")
             aimController = controller
         end
         aimController:SetFOV(aimSettings.FOV)
@@ -2110,11 +2079,11 @@ AimSection:Toggle({Name = "Show FOV Circle", Flag = "GameTest_AimShowFOV", Defau
         aimSettings.ShowFOV = value
         updateAimCircle()
     end})
-AimSection:Toggle({Name = "Show Selected Target", Flag = "GameTest_AimShowTarget", Default = false,
+AimSection:Toggle({Name = "Tint Selected Target ESP", Flag = "GameTest_AimShowTarget", Default = false,
     Callback = function(value)
         aimSettings.ShowTarget = value
         nextAimTargetRefresh = 0
-        if not value then clearAimTargetMarker() end
+        if not value then clearSelectedTarget() end
     end})
 AimSection:Toggle({Name = "Team Check", Flag = "GameTest_AimTeamCheck", Default = false,
     Callback = function(value)
