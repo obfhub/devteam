@@ -175,31 +175,123 @@ local function getEquipped(character)
     return tool and tool.Name or "None"
 end
 
+local ARMOR_KINDS = {"Backpack", "Helmet", "Vest"}
+
+local function validLevel(value)
+    local level = tonumber(value)
+    if level and LEVEL_COLORS[level] then return level end
+    return nil
+end
+
+local function armorIdentity(name)
+    if type(name) ~= "string" then return nil end
+    local lower = name:lower()
+    local isGear = lower:sub(1, 5) == "gear_"
+    local normalized = lower:gsub("[%s_%-]", ""):gsub("^gear", "")
+    for _, kind in ipairs(ARMOR_KINDS) do
+        local prefix = kind:lower()
+        if normalized:sub(1, #prefix) == prefix then
+            local rest = normalized:sub(#prefix + 1)
+            local recognized = isGear or rest == "" or rest:match("^[123]") or rest:match("^skin") or rest:match("^level") or rest:match("^tier")
+            if recognized then
+                local level = rest:match("^([123])$") or rest:match("^([123])%D")
+                    or rest:match("level([123])%D") or rest:match("level([123])$")
+                    or rest:match("tier([123])%D") or rest:match("tier([123])$")
+                    or rest:match(prefix .. "([123])$")
+                    or lower:match("[_%-]lv?([123])$") or lower:match("[_%-]([123])$")
+                return kind, validLevel(level)
+            end
+        end
+    end
+    return nil
+end
+
+local function readField(instance, field)
+    if not instance then return nil end
+    local value = instance:GetAttribute(field)
+    if value ~= nil then return value end
+    local child = instance:FindFirstChild(field)
+    if child and child:IsA("ValueBase") then return child.Value end
+    return nil
+end
+
+local function levelFromValue(value, kind)
+    if type(value) == "number" or type(value) == "string" then
+        local level = validLevel(value)
+        if level then return level end
+    end
+    if typeof(value) == "Instance" then value = value.Name end
+    local itemKind, level = armorIdentity(value)
+    if itemKind == kind then return level end
+    return nil
+end
+
+local function modelGearLevel(item, kind)
+    if not item then return nil end
+    if item:IsA("ValueBase") then
+        local level = levelFromValue(item.Value, kind)
+        if level then return level end
+        if item:IsA("ObjectValue") and item.Value then item = item.Value end
+    end
+    for _, field in ipairs({"Level", "Tier", "GearLevel", "ItemLevel", "ItemId", "BaseItem", "BaseItemId"}) do
+        local level = levelFromValue(readField(item, field), kind)
+        if level then return level end
+    end
+    return nil
+end
+
+local function slotGearLevel(container, kind)
+    for _, field in ipairs({kind .. "Level", kind .. "Tier", kind .. "Id", kind .. "Item", kind}) do
+        local level = levelFromValue(readField(container, field), kind)
+        if level then return level end
+    end
+    return nil
+end
+
 local function getInventory(character)
-    local items, seen = {}, {}
-    local function add(name)
-        if name and name ~= "" and not seen[name] then
+    local items, seen, equippedGear = {}, {}, {}
+    local function add(name, item)
+        if not name or name == "" then return end
+        local kind, namedLevel = armorIdentity(name)
+        if kind then
+            local entry = equippedGear[kind]
+            if not entry then entry = {}; equippedGear[kind] = entry end
+            entry.Level = entry.Level or modelGearLevel(item, kind) or namedLevel
+            return
+        end
+        if not seen[name] then
             seen[name] = true
             table.insert(items, name)
         end
     end
     for _, child in ipairs(character:GetChildren()) do
-        if string.sub(child.Name, 1, 5) == "Gear_" then add(child.Name) end
+        if child.Name:sub(1, 5) == "Gear_" then add(child.Name, child) end
     end
     local combatGear = character:FindFirstChild("CombatGear")
     local function collect(container)
         for _, child in ipairs(container:GetChildren()) do
             if child:IsA("Folder") then
-                if string.sub(child.Name, 1, 5) == "Gear_" or #child:GetChildren() == 0 then add(child.Name) end
+                if child.Name:sub(1, 5) == "Gear_" or #child:GetChildren() == 0 then add(child.Name, child) end
                 collect(child)
             elseif child:IsA("StringValue") or child:IsA("ObjectValue") then
-                add(itemName(child.Value) or child.Name)
+                if armorIdentity(child.Name) then
+                    add(child.Name, child)
+                else
+                    add(itemName(child.Value) or child.Name, child)
+                end
             else
-                add(child.Name)
+                add(child.Name, child)
             end
         end
     end
     if combatGear then collect(combatGear) end
+    for _, kind in ipairs(ARMOR_KINDS) do
+        local entry = equippedGear[kind]
+        local level = entry and entry.Level or slotGearLevel(character, kind) or slotGearLevel(combatGear, kind)
+        if entry or level then
+            table.insert(items, kind .. (level and tostring(level) or ""))
+        end
+    end
     table.sort(items)
     return items
 end
@@ -232,7 +324,7 @@ local ATTACHMENT_NAMES = {
 }
 local function lootCategory(name)
     if LOOT_CATEGORY[name] then return LOOT_CATEGORY[name] end
-    if name:sub(1, 5) == "Gear_" then return "Gear" end
+    if name:sub(1, 5) == "Gear_" or armorIdentity(name) then return "Gear" end
     if name:sub(1, 5) == "Ammo_" then return "Ammo" end
     return "Other"
 end
@@ -256,27 +348,21 @@ local function escapeRichText(text)
 end
 
 local function formatInventoryItem(name)
-    local gear = name:match("^Gear_(.+)$")
-    local base, level
-    if gear then
+    local base, level = armorIdentity(name)
+    if not base then
+        local gear = name:match("^Gear_(.+)$")
+        if not gear then return escapeRichText(friendlyItemName(name)) end
         base, level = gear:match("^(.-)(%d+)$")
         base = base or gear
-    else
-        local possibleBase, possibleLevel = name:match("^(.-)([123])$")
-        local category = possibleBase and possibleBase:lower():gsub("[%s_]", "")
-        if category == "vest" or category == "helmet" or category == "backpack" then
-            base, level = possibleBase, possibleLevel
-        else
-            return escapeRichText(friendlyItemName(name))
-        end
+        base = base:gsub("_[Ss]kin.*$", "")
     end
     base = base:gsub("_", " "):gsub("(%l)(%u)", "%1 %2"):gsub("%s+$", "")
     if not level then return escapeRichText(base) end
     local color = LEVEL_COLORS[tonumber(level)]
     if color then
-        return string.format('%s <font color="%s">%s</font>', escapeRichText(base), color, level)
+        return string.format('%s <font color="%s">%s</font>', escapeRichText(base), color, tostring(level))
     end
-    return escapeRichText(base) .. " " .. level
+    return escapeRichText(base) .. " " .. tostring(level)
 end
 
 local function create(class, properties)
@@ -356,34 +442,49 @@ local function createInventoryPanel()
 
     local dragInput, dragStart, startPosition
     Library:Connection(header.InputBegan, function(input)
+        if inventoryPanel.Dragging then return end
         if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
-        dragInput, dragStart, startPosition = input, input.Position, holder.AbsolutePosition
-        holder.AnchorPoint = Vector2.new(0, 0)
-        holder.Position = UDim2.fromOffset(startPosition.X, startPosition.Y)
+        dragInput = input
+        inventoryPanel.Dragging = true
+        dragStart = input.UserInputType == Enum.UserInputType.Touch
+            and Vector2.new(input.Position.X, input.Position.Y) or InputService2:GetMouseLocation()
+        startPosition = holder.AbsolutePosition
     end)
     Library:Connection(InputService2.InputChanged, function(input)
-        if not dragInput then return end
+        if not dragInput or not inventoryPanel.Dragging then return end
+        local pointer
         if dragInput.UserInputType == Enum.UserInputType.Touch then
             if input ~= dragInput then return end
-        elseif input.UserInputType ~= Enum.UserInputType.MouseMovement then return end
+            pointer = Vector2.new(input.Position.X, input.Position.Y)
+        elseif input.UserInputType == Enum.UserInputType.MouseMovement then
+            pointer = InputService2:GetMouseLocation()
+        else
+            return
+        end
         local camera = Workspace2.CurrentCamera
         if not camera then return end
         local viewport = camera.ViewportSize
-        local x = startPosition.X + input.Position.X - dragStart.X
-        local y = startPosition.Y + input.Position.Y - dragStart.Y
+        local position = startPosition + (pointer - dragStart)
+        holder.AnchorPoint = Vector2.new(0, 0)
         holder.Position = UDim2.fromOffset(
-            math.clamp(x, 0, math.max(0, viewport.X - holder.AbsoluteSize.X)),
-            math.clamp(y, 0, math.max(0, viewport.Y - holder.AbsoluteSize.Y))
+            math.clamp(position.X, 0, math.max(0, viewport.X - holder.AbsoluteSize.X)),
+            math.clamp(position.Y, 0, math.max(0, viewport.Y - holder.AbsoluteSize.Y))
         )
     end)
     Library:Connection(InputService2.InputEnded, function(input)
-        if input == dragInput or input.UserInputType == Enum.UserInputType.MouseButton1 then dragInput = nil end
+        if not dragInput then return end
+        if input == dragInput or (dragInput.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseButton1) then
+            dragInput = nil
+            inventoryPanel.Dragging = false
+            inventoryPanel.NextRefresh = 0
+        end
     end)
 end
 
 local function setInventoryEnabled(enabled)
     inventory.Enabled = enabled
     if inventoryPanel.Gui then inventoryPanel.Gui.Enabled = enabled end
+    inventoryPanel.Dragging = false
     inventoryPanel.Target = nil
     inventoryPanel.Signature = nil
     inventoryPanel.NextRefresh = 0
@@ -391,7 +492,7 @@ end
 
 local function updateInventoryPanel(target, now)
     local panel = inventoryPanel
-    if not inventory.Enabled or not panel.Gui then return end
+    if not inventory.Enabled or not panel.Gui or panel.Dragging then return end
     local targetName = target and (target.player and target.player.Name or "[BOT] " .. target.character.Name) or "No target"
     if panel.Target ~= target or panel.TargetLabel.Text ~= targetName then
         panel.Target = target
