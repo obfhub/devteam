@@ -1507,7 +1507,8 @@ end)
 local aimController
 local aimToggle
 local aimSettings = {FOV = 20, Lead = true, Players = true, Bots = true, TeamCheck = false, ShowFOV = true}
-local AIM_SOURCE = "https://raw.githubusercontent.com/obfhub/devteam/refs/heads/main/silent_aim_v4.lua"
+-- Pin the controller revision so the menu cannot fetch an older cached main-branch file.
+local AIM_SOURCE = "https://raw.githubusercontent.com/obfhub/devteam/297dad8/silent_aim_v4.lua"
 local recoilController
 local recoilToggle
 local RECOIL_SOURCE = "https://raw.githubusercontent.com/obfhub/devteam/refs/heads/main/no_recoil.lua"
@@ -1567,6 +1568,8 @@ local function setAimEnabled(enabled)
             local controller = chunk()
             assert(type(controller) == "table" and type(controller.SetEnabled) == "function",
                 "[ObfHub] silent_aim_v4.lua did not return a controller")
+            assert(type(controller.SetTeamCheck) == "function",
+                "[ObfHub] An older Silent Aim controller is installed in this client session; rejoin to use Team Check")
             aimController = controller
         end
         aimController:SetFOV(aimSettings.FOV)
@@ -1581,7 +1584,10 @@ local function setAimEnabled(enabled)
         updateAimCircle()
         if aimController then aimController:SetEnabled(false) end
         warn("[ObfHub] Silent Aim could not start: " .. tostring(err))
-        Library.Notifications:Create({Name = "Silent Aim failed to load; rejoin if another version is installed.", LifeTime = 5})
+        local stale = tostring(err):find("older Silent Aim controller", 1, true) ~= nil
+        Library.Notifications:Create({Name = stale
+            and "Rejoin required: older Silent Aim hooks are still installed."
+            or "Silent Aim failed to load; check the console.", LifeTime = 5})
         if aimToggle then
             aimToggle.Enabled = false
             aimToggle.Set(false)
