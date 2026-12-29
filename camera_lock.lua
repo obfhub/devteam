@@ -70,11 +70,19 @@ end
 if Ballistics and type(Ballistics.zeroAngle) == "function" then
 	local originalZeroAngle = Ballistics.zeroAngle
 	Ballistics.zeroAngle = function(speed, drag, ...)
+		local key = currentWeaponKey()
+		local params
 		if type(speed) == "number" and type(drag) == "number" then
-			local params = { speed = speed, drag = drag }
-			weaponBallistics[currentWeaponKey()] = params
+			params = weaponBallistics[key] or {}
+			params.speed = speed
+			params.drag = drag
+			weaponBallistics[key] = params
 		end
-		return originalZeroAngle(speed, drag, ...)
+		local zeroAngle = originalZeroAngle(speed, drag, ...)
+		if params and type(zeroAngle) == "number" then
+			params.zeroAngle = zeroAngle
+		end
+		return zeroAngle
 	end
 end
 
@@ -133,6 +141,48 @@ local function flightTime(distance)
 		return distance / speed
 	end
 	return -math.log(remaining) / drag
+end
+
+local function getWeaponBallistics()
+	local params = weaponBallistics[currentWeaponKey()]
+	return math.max(tonumber(params and params.speed) or Config.ProjectileSpeed, 1),
+		math.max(tonumber(params and params.drag) or Config.Drag, 0)
+end
+
+local function inverseZeroing(direction, zeroAngle)
+	if type(zeroAngle) ~= "number" or math.abs(zeroAngle) <= 1e-7 then
+		return direction
+	end
+	local axis = Vector3.new(-direction.Z, 0, direction.X)
+	if axis.Magnitude <= 1e-4 then
+		return direction
+	end
+	return CFrame.fromAxisAngle(axis.Unit, -zeroAngle):VectorToWorldSpace(direction).Unit
+end
+
+local function getBallisticDirection(origin, targetPosition)
+	local speed, drag = getWeaponBallistics()
+	local params = weaponBallistics[currentWeaponKey()]
+	if Ballistics and type(Ballistics.aimDir) == "function" then
+		local ok, direction = pcall(Ballistics.aimDir, origin, targetPosition, speed, drag)
+		if ok and typeof(direction) == "Vector3" and direction.Magnitude > 1e-5 then
+			return inverseZeroing(direction.Unit, params and params.zeroAngle)
+		end
+	end
+
+	-- Match silent_aim_v4's fallback when the game's aimDir is unavailable.
+	local gravity = Ballistics and tonumber(Ballistics.G) or 196.2
+	local ballisticPoint = targetPosition
+	for _ = 1, 3 do
+		local distance = (ballisticPoint - origin).Magnitude
+		local time = flightTime(distance) or distance / speed
+		ballisticPoint = targetPosition + Vector3.new(0, 0.5 * gravity * time * time, 0)
+	end
+	local direction = ballisticPoint - origin
+	if direction.Magnitude <= 1e-5 then
+		return Vector3.zero
+	end
+	return inverseZeroing(direction.Unit, params and params.zeroAngle)
 end
 
 local function selectTarget(camera)
@@ -236,7 +286,7 @@ if type(previousController) == "table" then
 	end
 end
 
-local Controller = { Revision = 8 }
+local Controller = { Revision = 9 }
 local bindName = "StandalonePredictiveCameraLock"
 local lastStatus = "disabled"
 local lastStatusPrint = 0
@@ -306,7 +356,9 @@ function Controller:SetEnabled(enabled)
 				return
 			end
 
-			local screenPoint, onScreen = camera:WorldToViewportPoint(aimPoint)
+			local direction = getBallisticDirection(origin, aimPoint)
+			local projectedDistance = math.max((aimPoint - origin).Magnitude, 100)
+			local screenPoint, onScreen = camera:WorldToViewportPoint(origin + direction * projectedDistance)
 			if onScreen and screenPoint.Z > 0 then
 				local inset = GuiService:GetGuiInset()
 				local mousePosition = UserInputService:GetMouseLocation() - inset
