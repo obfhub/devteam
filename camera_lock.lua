@@ -203,7 +203,25 @@ local function selectTarget(camera, preferredCharacter)
 	return nil, "all candidates are blocked"
 end
 
-local Controller = { Revision = 6 }
+local executionEnvironment = _G
+if type(getgenv) == "function" then
+	local ok, environment = pcall(getgenv)
+	if ok and type(environment) == "table" then
+		executionEnvironment = environment
+	end
+end
+
+local previousController = executionEnvironment.__StandalonePredictiveCameraLock
+if type(previousController) == "table" then
+	if previousController.InputConnection then
+		previousController.InputConnection:Disconnect()
+	end
+	if type(previousController.SetEnabled) == "function" then
+		pcall(previousController.SetEnabled, previousController, false)
+	end
+end
+
+local Controller = { Revision = 7 }
 local bindName = "StandalonePredictiveCameraLock"
 local lastStatus = "disabled"
 local lastStatusPrint = 0
@@ -302,11 +320,12 @@ function Controller:GetStatus()
 	return lastStatus
 end
 
-UserInputService.InputBegan:Connect(function(input, gameProcessed)
-	if not gameProcessed and input.KeyCode == Config.ToggleKey then
+Controller.InputConnection = UserInputService.InputBegan:Connect(function(input)
+	if input.KeyCode == Config.ToggleKey then
 		Controller:SetEnabled(not Config.Enabled)
 	end
 end)
+executionEnvironment.__StandalonePredictiveCameraLock = Controller
 
 function Controller:GetSelectedTarget()
 	local camera = Workspace.CurrentCamera
