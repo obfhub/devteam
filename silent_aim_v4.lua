@@ -16,8 +16,9 @@
 	hook. The UI toggle disables redirects and future ViewStream holds, but
 	cannot remove installed hooks; rejoin before switching to another version.
 
-	Revision 5 ranks visible aim parts by crosshair alignment with a small
-	distance tie-breaker and exposes the same selection to the menu marker.
+	Revision 6 picks the nearest visible aim part inside the FOV cone;
+	crosshair alignment breaks equal-distance ties. The menu uses this selector
+	to tint the selected target's existing ESP.
 	Revision 4 adds an opt-in practice test when no ViewStream packets exist.
 	Do not use that test setting in a real match; it bypasses view verification.
 	Revision 3 models close-range camera/muzzle parallax with separate
@@ -547,7 +548,7 @@ local function findTarget(camPos, look)
 		teamChar = live:FindFirstChild(LocalPlayer.Name) or teamChar
 	end
 	local localTeam = Config.TeamCheck and getTeamId(teamChar) or nil
-	local best, bestScore, bestDistance, bestAngle = nil, nil, nil, nil
+	local best, bestDistance, bestAngle = nil, nil, nil
 	local children = live.GetDescendants(live)
 	for i = 1, #children do
 		local model = children[i]
@@ -565,12 +566,11 @@ local function findTarget(camPos, look)
 							local d = dot(delta, look) / dist
 							if d >= minDot and not pathBlocked(camPos, part.Position, model) then
 								local angle = math.deg(math.acos(math.clamp(d, -1, 1)))
-								-- Crosshair alignment leads. Distance can decide
-								-- near ties, but never overturn a >1 degree difference.
-								local score = angle + dist / (dist + 100)
-								if not bestScore or score < bestScore
-									or (score == bestScore and dist < bestDistance) then
-									best, bestScore, bestDistance, bestAngle = model, score, dist, angle
+								-- Visibility and FOV are gates; nearest wins.
+								-- Only equally distant candidates use crosshair angle.
+								if not bestDistance or dist < bestDistance
+									or (dist == bestDistance and angle < bestAngle) then
+									best, bestDistance, bestAngle = model, dist, angle
 								end
 							end
 						end
@@ -1324,7 +1324,7 @@ if DEBUG then
 		tostring(Config.RewriteLook), tostring(Config.RewriteViewStream), tostring(Config.TestMiss)))
 end
 
-local Controller = {Revision = 5}
+local Controller = {Revision = 6}
 
 function Controller:SetEnabled(enabled)
 	if enabled and (not Ballistics or not raw.pelletDirs or not ViewStream
