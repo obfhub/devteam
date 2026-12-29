@@ -16,6 +16,8 @@
 	hook. The UI toggle disables redirects and future ViewStream holds, but
 	cannot remove installed hooks; rejoin before switching to another version.
 
+	Revision 10 permits tagged Glass in clear-path preflight, matching the
+	client bullet simulation's glass-hit-then-continue behavior.
 	Revision 9 tries small interior points of an exposed Head if its center
 	is obstructed; no path checks are bypassed.
 	Revision 8 keeps Head at 50m or closer and offers Random/Closest
@@ -37,6 +39,7 @@ end
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local CollectionService = game:GetService("CollectionService")
 local RunService = game:GetService("RunService")
 local Workspace = workspace
 local LocalPlayer = Players.LocalPlayer
@@ -69,7 +72,7 @@ local Config = {
 	ViewStaleAfter = 0.65,   -- seconds since the last captured ViewStream packet
 	RequireClaimOrder = false, -- v4 queues redirected hit claims instead of skipping nearby targets
 	MinClaimMargin = 0.20,   -- allow up to one batch interval beyond HoldDelay
-	RequireClearPath = true, -- do not redirect through foreground glass/walls/other models
+	RequireClearPath = true, -- block foreground solids; tagged Glass is handled as pass-through
 	QueueRedirectedClaims = true,
 	ClaimAfterViewDelay = 0.04, -- pause after sending the shot-bearing view packet
 	ClaimWaitMax = 0.80, -- discard an orphaned claim rather than send it without a shot record
@@ -527,19 +530,30 @@ pathParams.IgnoreWater = false
 
 local function pathBlocked(origin, aimPoint, target)
 	local ownCharacter = LocalPlayer.Character
-	pathParams.FilterDescendantsInstances = ownCharacter and { ownCharacter } or {}
+	local ignored = ownCharacter and { ownCharacter } or {}
 	local delta = aimPoint - origin
-	local ok, result = pcall(Workspace.Raycast, Workspace, origin, delta, pathParams)
-	if not ok then
-		return true, "path raycast failed"
-	end
-	if result then
+	-- The game's stepSegment sends a glass claim then resumes the same shot.
+	-- Recast along the same ray, excluding only glass pieces already seen.
+	for _ = 1, 8 do
+		pathParams.FilterDescendantsInstances = ignored
+		local ok, result = pcall(Workspace.Raycast, Workspace, origin, delta, pathParams)
+		if not ok then
+			return true, "path raycast failed"
+		end
+		if not result then
+			return false
+		end
 		local hit = result.Instance
-		if not hit.IsDescendantOf(hit, target) then
+		if hit.IsDescendantOf(hit, target) then
+			return false
+		end
+		if CollectionService.HasTag(CollectionService, hit, "Glass") then
+			ignored[#ignored + 1] = hit
+		else
 			return true, "foreground obstacle: " .. hit.Name
 		end
 	end
-	return false
+	return true, "too many glass layers"
 end
 
 -- Preserve center-head aiming when clear. If the center is behind a thin
@@ -1405,7 +1419,7 @@ if DEBUG then
 		tostring(Config.RewriteLook), tostring(Config.RewriteViewStream), tostring(Config.TestMiss)))
 end
 
-local Controller = {Revision = 9}
+local Controller = {Revision = 10}
 
 function Controller:SetEnabled(enabled)
 	if enabled and (not Ballistics or not raw.pelletDirs or not ViewStream
