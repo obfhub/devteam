@@ -1506,14 +1506,56 @@ end)
 -- its hooks only on first enable and returns a controller for later UI changes.
 local aimController
 local aimToggle
-local aimSettings = {FOV = 20, Lead = true, Players = true, Bots = true}
+local aimSettings = {FOV = 20, Lead = true, Players = true, Bots = true, TeamCheck = false, ShowFOV = true}
 local AIM_SOURCE = "https://raw.githubusercontent.com/obfhub/devteam/refs/heads/main/silent_aim_v4.lua"
 local recoilController
 local recoilToggle
 local RECOIL_SOURCE = "https://raw.githubusercontent.com/obfhub/devteam/refs/heads/main/no_recoil.lua"
+local aimActive = false
+local aimCircleGui
+local aimCircle
+
+local function updateAimCircle()
+    if not aimActive or not aimSettings.ShowFOV then
+        if aimCircleGui then aimCircleGui.Enabled = false end
+        return
+    end
+    local camera = Workspace2.CurrentCamera
+    if not camera or camera.ViewportSize.Y <= 0 then
+        if aimCircleGui then aimCircleGui.Enabled = false end
+        return
+    end
+    if not aimCircleGui then
+        aimCircleGui = create("ScreenGui", {
+            Parent = CoreGui2, Name = "ObfHub_SilentAimFOV", ResetOnSpawn = false,
+            IgnoreGuiInset = true, DisplayOrder = 999997,
+        })
+        aimCircle = create("Frame", {
+            Parent = aimCircleGui, AnchorPoint = Vector2.new(0.5, 0.5),
+            BackgroundTransparency = 1, BorderSizePixel = 0,
+        })
+        create("UICorner", {Parent = aimCircle, CornerRadius = UDim.new(1, 0)})
+        create("UIStroke", {
+            Parent = aimCircle, Color = Color3.fromRGB(235, 238, 235),
+            Thickness = 1.5, Transparency = 0.2,
+        })
+    end
+    local viewport = camera.ViewportSize
+    -- FOV is the full angle of the targeting cone, not a fixed pixel radius.
+    local radius = viewport.Y * math.tan(math.rad(aimSettings.FOV * 0.5))
+        / (2 * math.tan(math.rad(camera.FieldOfView * 0.5)))
+    local diameter = math.max(2, radius * 2)
+    aimCircle.Position = UDim2.fromOffset(viewport.X * 0.5, viewport.Y * 0.5)
+    aimCircle.Size = UDim2.fromOffset(diameter, diameter)
+    aimCircleGui.Enabled = true
+end
+
+Library:Connection(RunService2.RenderStepped, updateAimCircle)
 
 local function setAimEnabled(enabled)
     if not enabled then
+        aimActive = false
+        updateAimCircle()
         if aimController then aimController:SetEnabled(false) end
         return
     end
@@ -1531,9 +1573,12 @@ local function setAimEnabled(enabled)
         aimController:SetLead(aimSettings.Lead)
         aimController:SetTargetPlayers(aimSettings.Players)
         aimController:SetTargetBots(aimSettings.Bots)
+        aimController:SetTeamCheck(aimSettings.TeamCheck)
         aimController:SetEnabled(true)
     end)
     if not ok then
+        aimActive = false
+        updateAimCircle()
         if aimController then aimController:SetEnabled(false) end
         warn("[ObfHub] Silent Aim could not start: " .. tostring(err))
         Library.Notifications:Create({Name = "Silent Aim failed to load; rejoin if another version is installed.", LifeTime = 5})
@@ -1541,6 +1586,9 @@ local function setAimEnabled(enabled)
             aimToggle.Enabled = false
             aimToggle.Set(false)
         end
+    else
+        aimActive = true
+        updateAimCircle()
     end
 end
 
@@ -1576,6 +1624,7 @@ local unloadLibrary = Library.Unload
 function Library:Unload()
     setAimEnabled(false)
     setNoRecoilEnabled(false)
+    if aimCircleGui then aimCircleGui:Destroy(); aimCircleGui = nil end
     bindLive(nil)
     lootArtworkStopped = true
     bindLoot(nil)
@@ -1691,6 +1740,17 @@ AimSection:Slider({Name = "Aim FOV", Flag = "GameTest_AimFOV", Min = 2, Max = 90
     Callback = function(value)
         aimSettings.FOV = value
         if aimController then aimController:SetFOV(value) end
+        updateAimCircle()
+    end})
+AimSection:Toggle({Name = "Show FOV Circle", Flag = "GameTest_AimShowFOV", Default = true,
+    Callback = function(value)
+        aimSettings.ShowFOV = value
+        updateAimCircle()
+    end})
+AimSection:Toggle({Name = "Team Check", Flag = "GameTest_AimTeamCheck", Default = false,
+    Callback = function(value)
+        aimSettings.TeamCheck = value
+        if aimController then aimController:SetTeamCheck(value) end
     end})
 AimSection:Toggle({Name = "Prediction", Flag = "GameTest_AimLead", Default = true,
     Callback = function(value)

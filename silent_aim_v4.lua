@@ -39,6 +39,7 @@ local Config = {
 
 	TargetPlayers = true,
 	TargetBots = true,
+	TeamCheck = false,
 
 	-- What the server sees
 	RewriteLook = true,      -- WeaponFire.look = inverse-elevated dir (true holdover)
@@ -482,6 +483,15 @@ local function getPlayerFromModel(model)
 	return nil
 end
 
+-- Match the ESP's TeamId rule: only positive numeric IDs count as teams.
+local function getTeamId(character)
+	if not character then return nil end
+	local teamId = character:GetAttribute("TeamId")
+	if type(teamId) == "string" then teamId = tonumber(teamId) end
+	if type(teamId) == "number" and teamId > 0 then return teamId end
+	return nil
+end
+
 local function findTarget(camPos, look)
 	local live = Workspace.FindFirstChild(Workspace, "Live")
 	if not live then
@@ -489,16 +499,21 @@ local function findTarget(camPos, look)
 	end
 	local minDot = math.cos(math.rad(Config.FOV * 0.5))
 	local myChar = LocalPlayer.Character
+	local teamChar = myChar
+	if teamChar == nil or teamChar.Parent ~= live then
+		teamChar = live:FindFirstChild(LocalPlayer.Name) or teamChar
+	end
+	local localTeam = Config.TeamCheck and getTeamId(teamChar) or nil
 	local best, bestDot = nil, nil
 	local children = live.GetDescendants(live)
 	for i = 1, #children do
 		local model = children[i]
-		if model.ClassName == "Model" and model ~= myChar then
+		if model.ClassName == "Model" and model ~= myChar and model.Name ~= LocalPlayer.Name then
 			local mine = myChar ~= nil and model.IsDescendantOf(model, myChar) or false
 			if not mine then
 				local owner = getPlayerFromModel(model)
 				local allowed = (owner ~= nil and Config.TargetPlayers) or (owner == nil and Config.TargetBots)
-				if allowed then
+				if allowed and (not localTeam or getTeamId(model) ~= localTeam) then
 					local part = getAimPart(model)
 					if part then
 						local delta = part.Position - camPos
@@ -1269,6 +1284,10 @@ end
 
 function Controller:SetTargetBots(enabled)
 	Config.TargetBots = enabled == true
+end
+
+function Controller:SetTeamCheck(enabled)
+	Config.TeamCheck = enabled == true
 end
 
 if Ballistics then
