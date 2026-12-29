@@ -89,6 +89,14 @@ local function getTeamId(character)
 	return type(value) == "number" and value > 0 and value or nil
 end
 
+local function getPlayerFromModel(model)
+	local ok, player = pcall(Players.GetPlayerFromCharacter, Players, model)
+	if ok then
+		return player
+	end
+	return nil
+end
+
 local rayParams = RaycastParams.new()
 rayParams.FilterType = Enum.RaycastFilterType.Exclude
 rayParams.IgnoreWater = false
@@ -127,7 +135,7 @@ local function flightTime(distance)
 	return -math.log(remaining) / drag
 end
 
-local function selectTarget(camera, preferredCharacter)
+local function selectTarget(camera)
 	local live = Workspace:FindFirstChild("Live")
 	if not live then
 		return nil, "workspace.Live not found"
@@ -137,23 +145,32 @@ local function selectTarget(camera, preferredCharacter)
 	local look = camera.CFrame.LookVector
 	local minDot = math.cos(math.rad(math.clamp(Config.FOV, 2, 90) * 0.5))
 	local localCharacter = LocalPlayer.Character
-	local localTeam = Config.TeamCheck and getTeamId(localCharacter) or nil
-	local best, bestDistance, preferred
+	local teamCharacter = localCharacter
+	if not teamCharacter or teamCharacter.Parent ~= live then
+		teamCharacter = live:FindFirstChild(LocalPlayer.Name) or teamCharacter
+	end
+	local localTeam = Config.TeamCheck and getTeamId(teamCharacter) or nil
+	local best, bestDot, bestDistance
 	local candidates, inFov = 0, 0
 	local nearestAngle, nearestDistance = nil, nil
 
-	for _, character in ipairs(live:GetChildren()) do
-		if character:IsA("Model") and character ~= localCharacter then
-			local player = Players:GetPlayerFromCharacter(character)
+	for _, character in ipairs(live:GetDescendants()) do
+		if character:IsA("Model") and character ~= localCharacter and character.Name ~= LocalPlayer.Name then
+			local mine = localCharacter ~= nil and character:IsDescendantOf(localCharacter)
+			local player = not mine and getPlayerFromModel(character) or nil
 			local humanoid = character:FindFirstChildOfClass("Humanoid")
-			local part = character:FindFirstChild(Config.AimPart) or character:FindFirstChild("Head")
+			local part = character:FindFirstChild(Config.AimPart)
+				or character:FindFirstChild("Head")
+				or character:FindFirstChild("HumanoidRootPart")
 			local allowed = (player and Config.TargetPlayers) or (not player and Config.TargetBots)
 			if
-				allowed
+				not mine
+				and allowed
+				and part
+				and part.Name == "Head"
+				and part:IsA("BasePart")
 				and humanoid
 				and humanoid.Health > 0
-				and part
-				and part:IsA("BasePart")
 				and (not localTeam or getTeamId(character) ~= localTeam)
 			then
 				candidates += 1
@@ -169,20 +186,18 @@ local function selectTarget(camera, preferredCharacter)
 						inFov += 1
 						if hasClearPath(origin, part.Position, character) then
 							local candidate = { Character = character, Part = part }
-							if character == preferredCharacter then
-								preferred = candidate
-							end
-							if not bestDistance or distance < bestDistance then
-								best, bestDistance = candidate, distance
+							if
+								not bestDot
+								or alignment > bestDot
+								or (alignment == bestDot and distance < bestDistance)
+							then
+								best, bestDot, bestDistance = candidate, alignment, distance
 							end
 						end
 					end
 				end
 			end
 		end
-	end
-	if preferred then
-		return preferred, "holding target"
 	end
 	if best then
 		return best, "target acquired"
@@ -221,7 +236,7 @@ if type(previousController) == "table" then
 	end
 end
 
-local Controller = { Revision = 7 }
+local Controller = { Revision = 8 }
 local bindName = "StandalonePredictiveCameraLock"
 local lastStatus = "disabled"
 local lastStatusPrint = 0
@@ -252,7 +267,7 @@ function Controller:SetEnabled(enabled)
 				end
 			end
 			if not selected and now - lastSearchTime >= Config.SearchInterval then
-				selected = selectTarget(camera, lockedCharacter)
+				selected = selectTarget(camera)
 				lastSearchTime = now
 			end
 			if not selected then
@@ -332,7 +347,7 @@ function Controller:GetSelectedTarget()
 	if not camera then
 		return nil, "camera unavailable"
 	end
-	local selected, reason = selectTarget(camera, lockedCharacter)
+	local selected, reason = selectTarget(camera)
 	return selected and selected.Character or nil, reason
 end
 
