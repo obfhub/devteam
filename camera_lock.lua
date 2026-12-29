@@ -4,6 +4,8 @@
 	This is separate from GameTest.lua and silent_aim_v4.lua. It moves the
 		current camera toward the nearest-to-center visible player or bot and
 	leads by estimated projectile travel time. It does not rewrite shot remotes.
+	It switches to Scriptable camera mode only while a target is held, to avoid
+	fighting the game's camera controller.
 
 	Usage after loading this file:
 		local lock = loadstring(source)()
@@ -130,22 +132,43 @@ local function selectTarget(camera)
 	return nil, "all candidates are blocked"
 end
 
-local Controller = {Revision = 2}
+local Controller = {Revision = 3}
 local bindName = "StandalonePredictiveCameraLock"
 local lastStatus = "disabled"
 local lastStatusPrint = 0
+local scriptableCamera
+local previousCameraType
+
+local function restoreCameraMode()
+	if scriptableCamera and scriptableCamera.Parent
+		and scriptableCamera.CameraType == Enum.CameraType.Scriptable
+		and previousCameraType then
+		scriptableCamera.CameraType = previousCameraType
+	end
+	scriptableCamera = nil
+	previousCameraType = nil
+end
+
+local function takeCameraControl(camera)
+	if scriptableCamera == camera then return end
+	restoreCameraMode()
+	scriptableCamera = camera
+	previousCameraType = camera.CameraType
+	camera.CameraType = Enum.CameraType.Scriptable
+end
 
 function Controller:SetEnabled(enabled)
 	Config.Enabled = enabled == true
 	if Config.Enabled then
 		lastStatus = "searching for visible player or bot"
-			RunService:BindToRenderStep(bindName, Enum.RenderPriority.Last.Value, function(dt)
+		RunService:BindToRenderStep(bindName, Enum.RenderPriority.Last.Value, function(dt)
 			if not Config.Enabled then return end
 			local camera = Workspace.CurrentCamera
 			if not camera then return end
 			local selected, reason = selectTarget(camera)
 			lastStatus = reason
 			if not selected then
+				restoreCameraMode()
 				local now = os.clock()
 				if Config.Debug and now - lastStatusPrint >= 1 then
 					lastStatusPrint = now
@@ -154,6 +177,7 @@ function Controller:SetEnabled(enabled)
 				return
 			end
 
+			takeCameraControl(camera)
 			local origin = camera.CFrame.Position
 			local part = selected.Part
 			local aimPoint = part.Position
@@ -171,6 +195,7 @@ function Controller:SetEnabled(enabled)
 		if Config.Debug then print("[CameraLock] enabled; scanning players and bots") end
 	else
 		RunService:UnbindFromRenderStep(bindName)
+		restoreCameraMode()
 		lastStatus = "disabled"
 		if Config.Debug then print("[CameraLock] disabled") end
 	end
