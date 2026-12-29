@@ -587,9 +587,11 @@ local PREVIEW_AMBIENT = Color3.fromRGB(185, 185, 185)
 local previewCandidates = {}
 local activePreviews = {}
 local previewPass = 0
-local inventoryLootIcons = {}
+local lootArtwork = {}
+local lootArtworkQueue = {}
+local lootArtworkWorkerRunning = false
+local lootArtworkStopped = false
 local lootIconRevision = 0
-local nextLootIconScan = 0
 local lootIconNames = {}
 local ambiguousLootIconNames = {}
 
@@ -617,53 +619,101 @@ for itemId, category in pairs(LOOT_CATEGORY) do
     end
 end
 
-local function getInventoryIconItem(row)
-    for _, attribute in ipairs({"ItemId", "ItemID", "ItemName"}) do
-        local value = row:GetAttribute(attribute)
-        local itemId = type(value) == "string" and lootIconNames[lootIconKey(value)]
-        if itemId then return itemId end
-    end
+local function getLootItemId(model)
+    local itemId = model:GetAttribute("ItemId") or model:GetAttribute("ItemID")
+    if type(itemId) == "string" and itemId ~= "" then return itemId end
+    local name = model.Name
+    local gearType, level = armorIdentity(name)
+    if gearType and level then return gearType .. tostring(level) end
+    return lootIconNames[lootIconKey(name)] or name
+end
 
-    local itemId
-    for _, child in ipairs(row:GetDescendants()) do
-        if child:IsA("TextLabel") or child:IsA("TextButton") then
-            local match = lootIconNames[lootIconKey(child.Text)]
-            if match then
-                if itemId and itemId ~= match then return nil end
-                itemId = match
+local function loadLootIconModule(root, path)
+    for _, childName in ipairs(path) do
+        root = root and root:FindFirstChild(childName)
+    end
+    if not root or not root:IsA("ModuleScript") then return nil end
+    local ok, module = pcall(require, root)
+    if ok and type(module) == "table" then return module end
+    return nil
+end
+
+local iconModulesLoaded = false
+local itemIconRenderer, lootSprites
+local function loadLootIconModules()
+    if iconModulesLoaded then return end
+    iconModulesLoaded = true
+    local storage = game:GetService("ReplicatedStorage"):FindFirstChild("RELOCATED_MODULES")
+    local renderer = loadLootIconModule(storage, {"Systems", "Gameplay", "InventorySystem", "SystemPackage", "ItemIcon"})
+    if renderer and type(renderer.create) == "function" and type(renderer.set) == "function" then
+        itemIconRenderer = renderer
+    end
+    local sprites = loadLootIconModule(storage, {"UIKit", "Sprites"})
+    if sprites and type(sprites.setIcon) == "function" then lootSprites = sprites end
+end
+
+local function readLootArtwork(photo)
+    if not photo or not (photo:IsA("ImageLabel") or photo:IsA("ImageButton")) or photo.Image == "" then return nil end
+    return {Image = photo.Image, Offset = photo.ImageRectOffset, Size = photo.ImageRectSize}
+end
+
+local function renderInventoryLootArtwork(itemId)
+    if not itemIconRenderer then return nil end
+    local frame = Instance.new("Frame")
+    frame.Size = UDim2.fromOffset(80, 80)
+    local options = {parent = frame, anchor = Vector2.new(0.5, 0.5)}
+    local ok, widget = pcall(itemIconRenderer.create, "LootIcon", options)
+    local artwork
+    if ok and typeof(widget) == "Instance" and widget:IsA("GuiObject") then
+        if not widget.Parent then widget.Parent = frame end
+        if widget:IsDescendantOf(frame) and pcall(itemIconRenderer.set, widget, itemId, nil) then
+            local photo = widget:FindFirstChild("Photo", true)
+            artwork = photo and photo.Visible and readLootArtwork(photo)
+            if not artwork then
+                task.wait()
+                photo = widget:FindFirstChild("Photo", true)
+                artwork = photo and photo.Visible and readLootArtwork(photo)
             end
         end
     end
-    return itemId
+    frame:Destroy()
+    return artwork or nil
 end
 
-local function refreshInventoryLootIcons(now)
-    if not lootConfig.ShowIcons or now < nextLootIconScan then return end
-    nextLootIconScan = now + 0.75
-    local playerGui = lplayer:FindFirstChildOfClass("PlayerGui")
-    local ui = playerGui and playerGui:FindFirstChild("UI_Inventory")
-    local root = ui and ui:FindFirstChild("Root")
-    local right = root and root:FindFirstChild("Right")
-    local backpack = right and right:FindFirstChild("Backpack")
-    local rows = backpack and backpack:FindFirstChild("ScrollingFrame")
-    if not rows then return end
+local function renderLootSprite(itemId)
+    if not lootSprites then return nil end
+    local label = Instance.new("ImageLabel")
+    local ok, applied = pcall(lootSprites.setIcon, label, itemId)
+    local artwork = ok and applied and readLootArtwork(label)
+    label:Destroy()
+    return artwork or nil
+end
 
-    local changed = false
-    for _, row in ipairs(rows:GetChildren()) do
-        if not row:IsA("GuiObject") or not row.Visible then continue end
-        local box = row:FindFirstChild("IconBox")
-        local icon = box and box:FindFirstChild("Icon")
-        local photo = icon and icon:FindFirstChild("Photo")
-        if not photo or not (photo:IsA("ImageLabel") or photo:IsA("ImageButton")) or photo.Image == "" then continue end
-        local itemId = getInventoryIconItem(row)
-        if not itemId then continue end
-        local existing = inventoryLootIcons[itemId]
-        if not existing or existing.Image ~= photo.Image or existing.Offset ~= photo.ImageRectOffset or existing.Size ~= photo.ImageRectSize then
-            inventoryLootIcons[itemId] = { Image = photo.Image, Offset = photo.ImageRectOffset, Size = photo.ImageRectSize }
-            changed = true
+local function queueLootArtwork(itemId)
+    if lootArtworkStopped or lootArtwork[itemId] ~= nil then return end
+    lootArtwork[itemId] = false
+    table.insert(lootArtworkQueue, itemId)
+    if lootArtworkWorkerRunning then return end
+    lootArtworkWorkerRunning = true
+    task.defer(function()
+        if not lootArtworkStopped then loadLootIconModules() end
+        local index = 1
+        while not lootArtworkStopped and index <= #lootArtworkQueue do
+            local id = lootArtworkQueue[index]
+            local artwork = renderInventoryLootArtwork(id)
+            if not lootArtworkStopped then
+                artwork = artwork or renderLootSprite(id)
+                if artwork then
+                    lootArtwork[id] = artwork
+                    lootIconRevision += 1
+                end
+            end
+            if index % 4 == 0 then task.wait() end
+            index += 1
         end
-    end
-    if changed then lootIconRevision += 1 end
+        table.clear(lootArtworkQueue)
+        lootArtworkWorkerRunning = false
+    end)
 end
 
 local function updateLootImage(entry)
@@ -673,11 +723,12 @@ local function updateLootImage(entry)
         return false
     end
     if entry.IconRevision ~= lootIconRevision then
-        entry.Artwork = inventoryLootIcons[lootIconNames[lootIconKey(entry.Name)]]
+        entry.Artwork = lootArtwork[entry.ItemId]
         entry.IconRevision = lootIconRevision
     end
     local artwork = entry.Artwork
     if not artwork then
+        queueLootArtwork(entry.ItemId)
         if icon and icon.Visible then icon.Visible = false end
         return false
     end
@@ -823,6 +874,7 @@ local function updateLoot(entry, camera, cameraPosition, now)
     if model.Parent ~= lootFolder then hideLoot(entry); return end
     if entry.Name ~= model.Name then
         entry.Name = model.Name
+        entry.ItemId = getLootItemId(model)
         entry.Category = lootCategory(entry.Name)
         entry.DisplayName = formatInventoryItem(entry.Name)
         entry.Text = nil
@@ -1314,7 +1366,6 @@ Library:Connection(RunService2.RenderStepped, function(dt)
     if lootGui and not lootGui.Enabled then lootGui.Enabled = true end
     local cameraPosition = camera.CFrame.Position
     local now = tick()
-    refreshInventoryLootIcons(now)
     for _, entry in pairs(trackedLoot) do updateLoot(entry, camera, cameraPosition, now) end
     refreshLootPreviews(now)
 end)
@@ -1362,6 +1413,7 @@ local unloadLibrary = Library.Unload
 function Library:Unload()
     setAimEnabled(false)
     bindLive(nil)
+    lootArtworkStopped = true
     bindLoot(nil)
     if lootGui then lootGui:Destroy(); lootGui = nil end
     if espGui then espGui:Destroy(); espGui = nil end
