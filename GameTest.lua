@@ -164,18 +164,20 @@ local function getPlayerForCharacter(character)
     return nil
 end
 
-local function getTeam(character, player)
-    if player and player.Team then return player.Team.Name end
+local function getTeamId(character)
     if not character then return nil end
-    local team = character:GetAttribute("Team")
-    if team == nil then
-        local value = character:FindFirstChild("Team")
-        if value and value:IsA("ValueBase") then team = value.Value end
-    end
-    if typeof(team) == "Instance" then return team.Name end
-    if type(team) == "string" and team ~= "" then return team end
-    if type(team) == "number" then return tostring(team) end
+    local teamId = character:GetAttribute("TeamId")
+    if type(teamId) == "string" then teamId = tonumber(teamId) end
+    if type(teamId) == "number" and teamId > 0 then return teamId end
     return nil
+end
+
+local function getLocalTeamId()
+    local character = lplayer.Character
+    if liveFolder and (not character or character.Parent ~= liveFolder) then
+        character = liveFolder:FindFirstChild(lplayer.Name) or character
+    end
+    return getTeamId(character)
 end
 
 local function itemName(value)
@@ -819,7 +821,7 @@ function PlayerESP:Check()
         end
     end
     if self.player == lplayer then return nil end
-    if frame.localTeam and getTeam(character, self.player) == frame.localTeam then return nil end
+    if frame.localTeam and getTeamId(character) == frame.localTeam then return nil end
 
     local root = self.rootpart
     if not root or root.Parent ~= character or (self.rootIsFallback and frame.now >= self.nextRootRefresh) then
@@ -1070,7 +1072,7 @@ Library:Connection(RunService2.RenderStepped, function(dt)
     frame.cameraPosition = camera.CFrame.Position
     if ESP.Enabled and chams.Enabled and chams.VisibleCheck then updateVisibilityFilter(camera) end
     frame.projectionScale = camera.ViewportSize.Y * FOV_SCALE / (2 * math.tan(math.rad(camera.FieldOfView / 2)))
-    frame.localTeam = ESP.TeamCheck and getTeam(lplayer.Character, lplayer) or nil
+    frame.localTeam = ESP.TeamCheck and getLocalTeamId() or nil
     frame.chamsAlpha = chams.Thermal and math.max(0, math.atan(math.sin(frame.now * 2)) * 2 / math.pi) or (chams.VisibleCheck and 0.5 or 1)
     if boxes.Animate and ((boxes.Full.Enabled and boxes.Gradient) or (boxes.Filled.Enabled and boxes.GradientFill)) then
         rotationAngle += dt * boxes.RotationSpeed * math.cos(math.pi / 4 * frame.now - math.pi / 2)
