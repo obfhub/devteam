@@ -19,7 +19,7 @@ local LocalPlayer = Players.LocalPlayer
 
 local Config = {
 	Enabled = false,
-	FOV = 20,
+	FOV = 90, -- full cone angle; candidates up to 45 degrees from center
 	MaxDistance = 2500,
 	Smoothness = 18, -- exponential follow rate, higher is faster
 	Lead = true,
@@ -89,6 +89,7 @@ local function selectTarget(camera)
 	local localTeam = Config.TeamCheck and getTeamId(localCharacter) or nil
 	local best, bestDot, bestDistance
 	local candidates, inFov = 0, 0
+	local nearestAngle, nearestDistance = nil, nil
 
 	for _, character in ipairs(live:GetChildren()) do
 		if character:IsA("Model") and character ~= localCharacter then
@@ -102,9 +103,13 @@ local function selectTarget(camera)
 				candidates += 1
 				local delta = part.Position - origin
 				local distance = delta.Magnitude
-				if distance > 1 and distance <= Config.MaxDistance then
+				if distance > 1 then
 					local alignment = delta.Unit:Dot(look)
-					if alignment >= minDot then
+					local angle = math.deg(math.acos(math.clamp(alignment, -1, 1)))
+					if not nearestAngle or angle < nearestAngle then
+						nearestAngle, nearestDistance = angle, distance
+					end
+					if distance <= Config.MaxDistance and alignment >= minDot then
 						inFov += 1
 						if hasClearPath(origin, part.Position, character)
 							and (not bestDot or alignment > bestDot
@@ -118,7 +123,10 @@ local function selectTarget(camera)
 	end
 	if best then return best, "target acquired" end
 	if candidates == 0 then return nil, "no eligible living players or bots in workspace.Live" end
-	if inFov == 0 then return nil, "no player or bot inside FOV/range" end
+	if inFov == 0 then
+		return nil, string.format("nearest candidate %.1f deg, %.0f studs (FOV %.0f deg, range %.0f)",
+			nearestAngle or -1, nearestDistance or -1, Config.FOV, Config.MaxDistance)
+	end
 	return nil, "all candidates are blocked"
 end
 
@@ -131,7 +139,7 @@ function Controller:SetEnabled(enabled)
 	Config.Enabled = enabled == true
 	if Config.Enabled then
 		lastStatus = "searching for visible player or bot"
-		RunService:BindToRenderStep(bindName, Enum.RenderPriority.Camera.Value + 1, function(dt)
+			RunService:BindToRenderStep(bindName, Enum.RenderPriority.Last.Value, function(dt)
 			if not Config.Enabled then return end
 			local camera = Workspace.CurrentCamera
 			if not camera then return end
