@@ -16,6 +16,8 @@
 	hook. The UI toggle disables redirects and future ViewStream holds, but
 	cannot remove installed hooks; rejoin before switching to another version.
 
+	Revision 5 ranks visible aim parts by crosshair alignment with a small
+	distance tie-breaker and exposes the same selection to the menu marker.
 	Revision 4 adds an opt-in practice test when no ViewStream packets exist.
 	Do not use that test setting in a real match; it bypasses view verification.
 	Revision 3 models close-range camera/muzzle parallax with separate
@@ -510,50 +512,8 @@ local function getTeamId(character)
 	return nil
 end
 
-local function findTarget(camPos, look)
-	local live = Workspace.FindFirstChild(Workspace, "Live")
-	if not live then
-		return nil
-	end
-	local minDot = math.cos(math.rad(Config.FOV * 0.5))
-	local myChar = LocalPlayer.Character
-	local teamChar = myChar
-	if teamChar == nil or teamChar.Parent ~= live then
-		teamChar = live:FindFirstChild(LocalPlayer.Name) or teamChar
-	end
-	local localTeam = Config.TeamCheck and getTeamId(teamChar) or nil
-	local best, bestDot = nil, nil
-	local children = live.GetDescendants(live)
-	for i = 1, #children do
-		local model = children[i]
-		if model.ClassName == "Model" and model ~= myChar and model.Name ~= LocalPlayer.Name then
-			local mine = myChar ~= nil and model.IsDescendantOf(model, myChar) or false
-			if not mine then
-				local owner = getPlayerFromModel(model)
-				local allowed = (owner ~= nil and Config.TargetPlayers) or (owner == nil and Config.TargetBots)
-				if allowed and (not localTeam or getTeamId(model) ~= localTeam) then
-					local part = getAimPart(model)
-					if part then
-						local delta = part.Position - camPos
-						local dist = delta.Magnitude
-						if dist > 1 and dist <= Config.MaxDistance then
-							local d = dot(delta, look) / dist
-							if d >= minDot and (not bestDot or d > bestDot) then
-								bestDot = d
-								best = model
-							end
-						end
-					end
-				end
-			end
-		end
-	end
-	return best
-end
-
--- Conservative preflight: the game's local bullet simulation sends claims for
--- glass it crosses, even when the target is far away. A target-distance flight
--- estimate cannot protect against an immediate foreground-glass claim.
+-- Check the actual aim-part ray before ranking candidates. This also guards
+-- the final muzzle and camera rays after prediction in computeRedirect.
 local pathParams = RaycastParams.new()
 pathParams.FilterType = Enum.RaycastFilterType.Exclude
 pathParams.IgnoreWater = false
@@ -575,6 +535,56 @@ local function pathBlocked(origin, aimPoint, target)
 	return false
 end
 
+local function findTarget(camPos, look)
+	local live = Workspace.FindFirstChild(Workspace, "Live")
+	if not live then
+		return nil
+	end
+	local minDot = math.cos(math.rad(Config.FOV * 0.5))
+	local myChar = LocalPlayer.Character
+	local teamChar = myChar
+	if teamChar == nil or teamChar.Parent ~= live then
+		teamChar = live:FindFirstChild(LocalPlayer.Name) or teamChar
+	end
+	local localTeam = Config.TeamCheck and getTeamId(teamChar) or nil
+	local best, bestScore, bestDistance, bestAngle = nil, nil, nil, nil
+	local children = live.GetDescendants(live)
+	for i = 1, #children do
+		local model = children[i]
+		if model.ClassName == "Model" and model ~= myChar and model.Name ~= LocalPlayer.Name then
+			local mine = myChar ~= nil and model.IsDescendantOf(model, myChar) or false
+			if not mine then
+				local owner = getPlayerFromModel(model)
+				local allowed = (owner ~= nil and Config.TargetPlayers) or (owner == nil and Config.TargetBots)
+				if allowed and (not localTeam or getTeamId(model) ~= localTeam) then
+					local part = getAimPart(model)
+					if part then
+						local delta = part.Position - camPos
+						local dist = delta.Magnitude
+						if dist > 1 and dist <= Config.MaxDistance then
+							local d = dot(delta, look) / dist
+							if d >= minDot and not pathBlocked(camPos, part.Position, model) then
+								local angle = math.deg(math.acos(math.clamp(d, -1, 1)))
+								-- Crosshair alignment leads. Distance can decide
+								-- near ties, but never overturn a >1 degree difference.
+								local score = angle + dist / (dist + 100)
+								if not bestScore or score < bestScore
+									or (score == bestScore and dist < bestDistance) then
+									best, bestScore, bestDistance, bestAngle = model, score, dist, angle
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	return best, bestDistance, bestAngle
+end
+
+-- Conservative preflight: the game's local bullet simulation sends claims for
+-- glass it crosses, even when the target is far away. A target-distance flight
+-- estimate cannot protect against an immediate foreground-glass claim.
 -- ── Redirect computation (no side effects; returns info table or nil) ──
 
 local function computeRedirect(payload, camPos, camLook)
@@ -1314,7 +1324,7 @@ if DEBUG then
 		tostring(Config.RewriteLook), tostring(Config.RewriteViewStream), tostring(Config.TestMiss)))
 end
 
-local Controller = {Revision = 4}
+local Controller = {Revision = 5}
 
 function Controller:SetEnabled(enabled)
 	if enabled and (not Ballistics or not raw.pelletDirs or not ViewStream
@@ -1354,6 +1364,17 @@ function Controller:SetPracticeNoViewTest(enabled)
 			and "practice no-ViewStream test enabled; do not use in real matches"
 			or "practice no-ViewStream test disabled")
 	end
+end
+
+function Controller:GetSelectedTarget()
+	if not Config.Enabled then
+		return nil
+	end
+	local pos, look = getCamera()
+	if pos then
+		return findTarget(pos, look)
+	end
+	return nil
 end
 
 if Ballistics then
