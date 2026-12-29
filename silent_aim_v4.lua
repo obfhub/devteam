@@ -16,9 +16,10 @@
 	hook. The UI toggle disables redirects and future ViewStream holds, but
 	cannot remove installed hooks; rejoin before switching to another version.
 
-	Revision 2 adds experimental camera-geometry and overlapping-shot guards.
-	They leave some shots unmodified; accepted close shots can still have late
-	claims. Neither guard establishes server acceptance or ban safety.
+	Revision 3 models close-range camera/muzzle parallax with separate
+	camera and muzzle directions instead of rejecting it outright.
+	Accepted close shots can still have late claims; this does not establish
+	server acceptance or ban safety.
 ]]
 
 if type(hookmetamethod) ~= "function" then
@@ -46,8 +47,8 @@ local Config = {
 	TeamCheck = false,
 
 	-- What the server sees
-	RewriteLook = true,      -- WeaponFire.look = inverse-elevated dir (true holdover)
-	HoldoverConsistent = true, -- look = inverseElevate(dir, zeroAngle); false = old eye->target look
+	RewriteLook = true,      -- WeaponFire.look follows the reconstructed camera aim ray
+	HoldoverConsistent = true, -- require fresh zeroing for the muzzle direction
 	RewriteViewStream = true,-- hold/rewrite outgoing ViewStream buffers (camera samples)
 	HoldDelay = 0.22,        -- seconds to hold ViewStream buffers (must be > ViewBackWindow)
 	ViewBackWindow = 0.16,   -- seconds before the shot whose samples ramp into holdover
@@ -60,7 +61,7 @@ local Config = {
 	QueueRedirectedClaims = true,
 	ClaimAfterViewDelay = 0.04, -- pause after sending the shot-bearing view packet
 	ClaimWaitMax = 0.80, -- discard an orphaned claim rather than send it without a shot record
-	MaxParallaxDegrees = 1, -- reject muzzle aim that cannot be represented by the camera ray
+	CameraParallaxSwitchDegrees = 1, -- use camera ray look when muzzle/camera geometry diverges
 	MaxBurstDifferenceDegrees = 1, -- do not give shared camera samples divergent directions
 
 	-- Probe mode: aim this many studs above the lead point so the redirected ray misses
@@ -662,28 +663,25 @@ local function computeRedirect(payload, camPos, camLook)
 		return nil, "no fresh zeroing angle"
 	end
 
-	-- Camera-side look direction.
-	--   HoldoverConsistent: look = inverseElevate(newDir, zero) so elevate(look, zero) == newDir.
-	--   Legacy: look = direction from the eye/from position to the aim point.
-	local lookDir
-	if Config.HoldoverConsistent then
-		lookDir = inverseElevate(newDir, zero)
-	else
-		local lookFrom = typeof(payload.from) == "Vector3" and payload.from or camPos
-		local lookDelta = aimPoint - lookFrom
-		lookDir = lookDelta.Magnitude > 0.5 and unit(lookDelta) or newDir
-	end
-
-	-- A camera sample cannot support a redirected muzzle trajectory if its
-	-- look ray from the original camera position diverges near the target.
-	-- This is a consistency guard, not a model of the server's validation.
+	-- The game aims a ray from the camera and then converges the shot from
+	-- a separate muzzle position. At close range those directions naturally
+	-- differ; forcing both to the muzzle direction misrepresents the camera.
 	if typeof(payload.from) ~= "Vector3" or typeof(payload.look) ~= "Vector3" then
 		return nil, "missing aim camera origin/look"
 	end
 	local cameraToAim = aimPoint - payload.from
-	local parallax = angleDegrees(cameraToAim, lookDir)
-	if parallax > Config.MaxParallaxDegrees then
-		return nil, string.format("camera/muzzle parallax %.2f deg", parallax)
+	if cameraToAim.Magnitude < 0.5 then
+		return nil, "camera too close to target"
+	end
+	local muzzleLook = inverseElevate(newDir, zero)
+	local parallax = angleDegrees(cameraToAim, muzzleLook)
+	local cameraDerived = parallax > Config.CameraParallaxSwitchDegrees
+	local lookDir = cameraDerived and unit(cameraToAim) or muzzleLook
+	if cameraDerived and Config.RequireClearPath then
+		local blocked, reason = pathBlocked(payload.from, aimPoint, target)
+		if blocked then
+			return nil, "camera " .. reason
+		end
 	end
 	local correction = angleDegrees(camLook, lookDir)
 	if correction > Config.FOV * 0.5 then
@@ -719,6 +717,7 @@ local function computeRedirect(payload, camPos, camLook)
 		aimPoint = aimPoint,
 		parallax = parallax,
 		correction = correction,
+		cameraDerived = cameraDerived,
 	}
 end
 
@@ -1103,8 +1102,8 @@ local function handleWeaponFire(method, args)
 
 	if loud then
 		local turn = math.deg(math.acos(math.clamp(dot(unit(oldDir), unit(info.newDir)), -1, 1)))
-		-- Sanity: angle between dir and elevate(look, zero) should be ~0 by construction.
-		-- (elevate is computed inline with rotateVec to avoid nested namecalls in the hook.)
+		-- Camera-derived close shots intentionally show nonzero residual here:
+		-- their camera ray and muzzle trajectory are not the same direction.
 		local resid = -1
 		do
 			local ld = info.lookDir
@@ -1116,11 +1115,11 @@ local function handleWeaponFire(method, args)
 			end
 		end
 		dbg("redirect", string.format(
-			"#%d -> %s (%s) speed=%.2f drag=%.4f zero=%.3fdeg(%s) hold=%.3fdeg resid=%.4f | turn=%.2f deg parallax=%.2f cameraCorrection=%.2f | view produced=%d held=%d shots=%d sent=%d | origin=%s dir=%s look=%s",
+			"#%d -> %s (%s) speed=%.2f drag=%.4f zero=%.3fdeg(%s) hold=%.3fdeg resid=%.4f | turn=%.2f deg parallax=%.2f cameraCorrection=%.2f cameraDerived=%s | view produced=%d held=%d shots=%d sent=%d | origin=%s dir=%s look=%s",
 			State.Redirects, info.name, uid, info.speed, info.drag,
 			math.deg(info.zero), info.zeroOk and "live" or (info.freshParams and "miss" or "stale"),
 			math.deg(math.acos(math.clamp(dot(unit(info.lookDir), unit(info.newDir)), -1, 1))),
-			resid, turn, info.parallax, info.correction, State.ViewProduced, State.ViewHeld, State.ViewShotProduced, State.ViewSent,
+			resid, turn, info.parallax, info.correction, tostring(info.cameraDerived), State.ViewProduced, State.ViewHeld, State.ViewShotProduced, State.ViewSent,
 			fmtVec(payload.origin), fmtVec(info.newDir), fmtVec(info.lookDir)))
 	end
 	return true
@@ -1305,7 +1304,7 @@ if DEBUG then
 		tostring(Config.RewriteLook), tostring(Config.RewriteViewStream), tostring(Config.TestMiss)))
 end
 
-local Controller = {Revision = 2}
+local Controller = {Revision = 3}
 
 function Controller:SetEnabled(enabled)
 	if enabled and (not Ballistics or not raw.pelletDirs or not ViewStream
