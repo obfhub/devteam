@@ -15,6 +15,10 @@
 	No hookfunction or globals; shared-module table patches plus one __namecall
 	hook. The UI toggle disables redirects and future ViewStream holds, but
 	cannot remove installed hooks; rejoin before switching to another version.
+
+	Revision 2 adds experimental camera-geometry and overlapping-shot guards.
+	They leave some shots unmodified; accepted close shots can still have late
+	claims. Neither guard establishes server acceptance or ban safety.
 ]]
 
 if type(hookmetamethod) ~= "function" then
@@ -48,7 +52,7 @@ local Config = {
 	HoldDelay = 0.22,        -- seconds to hold ViewStream buffers (must be > ViewBackWindow)
 	ViewBackWindow = 0.16,   -- seconds before the shot whose samples ramp into holdover
 	ViewFwdWindow = 0.20,    -- seconds after the shot whose samples ramp back to real camera
-	RequireViewStream = false, -- opt-in: skip if ViewStream packets are not captured
+	RequireViewStream = true, -- do not redirect without recent camera samples
 	ViewStaleAfter = 0.65,   -- seconds since the last captured ViewStream packet
 	RequireClaimOrder = false, -- v4 queues redirected hit claims instead of skipping nearby targets
 	MinClaimMargin = 0.20,   -- allow up to one batch interval beyond HoldDelay
@@ -56,6 +60,8 @@ local Config = {
 	QueueRedirectedClaims = true,
 	ClaimAfterViewDelay = 0.04, -- pause after sending the shot-bearing view packet
 	ClaimWaitMax = 0.80, -- discard an orphaned claim rather than send it without a shot record
+	MaxParallaxDegrees = 1, -- reject muzzle aim that cannot be represented by the camera ray
+	MaxBurstDifferenceDegrees = 1, -- do not give shared camera samples divergent directions
 
 	-- Probe mode: aim this many studs above the lead point so the redirected ray misses
 	-- and no WeaponHit claim is sent (isolates WeaponFire/ViewStream checks).
@@ -119,6 +125,14 @@ local function unit(v)
 		return v
 	end
 	return v / m
+end
+
+local function angleDegrees(a, b)
+	local am, bm = a.Magnitude, b.Magnitude
+	if am < 1e-6 or bm < 1e-6 then
+		return math.huge
+	end
+	return math.deg(math.acos(math.clamp(dot(a, b) / (am * bm), -1, 1)))
 end
 
 local function fmtVec(v)
@@ -660,6 +674,38 @@ local function computeRedirect(payload, camPos, camLook)
 		lookDir = lookDelta.Magnitude > 0.5 and unit(lookDelta) or newDir
 	end
 
+	-- A camera sample cannot support a redirected muzzle trajectory if its
+	-- look ray from the original camera position diverges near the target.
+	-- This is a consistency guard, not a model of the server's validation.
+	if typeof(payload.from) ~= "Vector3" or typeof(payload.look) ~= "Vector3" then
+		return nil, "missing aim camera origin/look"
+	end
+	local cameraToAim = aimPoint - payload.from
+	local parallax = angleDegrees(cameraToAim, lookDir)
+	if parallax > Config.MaxParallaxDegrees then
+		return nil, string.format("camera/muzzle parallax %.2f deg", parallax)
+	end
+	local correction = angleDegrees(camLook, lookDir)
+	if correction > Config.FOV * 0.5 then
+		return nil, string.format("camera correction %.2f deg outside FOV", correction)
+	end
+
+	-- Samples shared by closely spaced redirected shots cannot represent
+	-- two substantially different look directions at once. This guard
+	-- cannot predict later shots, so it does not make a burst safe.
+	local shotTime = typeof(payload.t) == "number" and payload.t or nil
+	if not shotTime then
+		return nil, "missing shot timestamp"
+	end
+	for _, previous in ipairs(State.ViewShots) do
+		if math.abs(shotTime - previous.T) < Config.ViewBackWindow + Config.ViewFwdWindow then
+			local difference = angleDegrees(lookDir, previous.lookDir)
+			if difference > Config.MaxBurstDifferenceDegrees then
+				return nil, string.format("conflicting burst directions %.2f deg", difference)
+			end
+		end
+	end
+
 	return {
 		target = target,
 		name = target.Name,
@@ -671,6 +717,8 @@ local function computeRedirect(payload, camPos, camLook)
 		zeroOk = zeroOk,
 		freshParams = freshParams,
 		aimPoint = aimPoint,
+		parallax = parallax,
+		correction = correction,
 	}
 end
 
@@ -1068,11 +1116,11 @@ local function handleWeaponFire(method, args)
 			end
 		end
 		dbg("redirect", string.format(
-			"#%d -> %s (%s) speed=%.2f drag=%.4f zero=%.3fdeg(%s) hold=%.3fdeg resid=%.4f | turn=%.2f deg | view produced=%d held=%d shots=%d sent=%d | origin=%s dir=%s look=%s",
+			"#%d -> %s (%s) speed=%.2f drag=%.4f zero=%.3fdeg(%s) hold=%.3fdeg resid=%.4f | turn=%.2f deg parallax=%.2f cameraCorrection=%.2f | view produced=%d held=%d shots=%d sent=%d | origin=%s dir=%s look=%s",
 			State.Redirects, info.name, uid, info.speed, info.drag,
 			math.deg(info.zero), info.zeroOk and "live" or (info.freshParams and "miss" or "stale"),
 			math.deg(math.acos(math.clamp(dot(unit(info.lookDir), unit(info.newDir)), -1, 1))),
-			resid, turn, State.ViewProduced, State.ViewHeld, State.ViewShotProduced, State.ViewSent,
+			resid, turn, info.parallax, info.correction, State.ViewProduced, State.ViewHeld, State.ViewShotProduced, State.ViewSent,
 			fmtVec(payload.origin), fmtVec(info.newDir), fmtVec(info.lookDir)))
 	end
 	return true
@@ -1257,7 +1305,7 @@ if DEBUG then
 		tostring(Config.RewriteLook), tostring(Config.RewriteViewStream), tostring(Config.TestMiss)))
 end
 
-local Controller = {}
+local Controller = {Revision = 2}
 
 function Controller:SetEnabled(enabled)
 	if enabled and (not Ballistics or not raw.pelletDirs or not ViewStream
