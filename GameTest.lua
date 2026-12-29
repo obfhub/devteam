@@ -11,7 +11,6 @@ local Workspace2  = cloneref(game:GetService("Workspace"))
 local RunService2 = cloneref(game:GetService("RunService"))
 local Players2    = cloneref(game:GetService("Players"))
 local CoreGui2    = gethui()
-local InputService2 = cloneref(game:GetService("UserInputService"))
 local GuiService2 = cloneref(game:GetService("GuiService"))
 
 -- ================================================================
@@ -42,8 +41,8 @@ local ESP = {
         },
         Names     = { Enabled = true,  RGB = Color3.fromRGB(255, 255, 255) },
         Distances = { Enabled = true,  Position = "Text", RGB = Color3.fromRGB(255, 255, 255) },
-        Weapons   = { Enabled = true,  WeaponTextRGB = Color3.fromRGB(0, 207, 255) },
-        Inventory = { Enabled = true, Target = "Mouse" },
+        Weapons   = { Enabled = true, ShowIcons = false, WeaponTextRGB = Color3.fromRGB(0, 207, 255) },
+        Inventory = { Enabled = true },
         Healthbar = {
             Enabled      = true,
             HealthText   = true,
@@ -86,6 +85,7 @@ local lootConfig = {
     Enabled = false, MaxDistance = 150, ShowDistance = true, ShowIcons = true, ReduceOverlap = true,
     Categories = {Weapons = true, Ammo = true, Gear = true, Attachments = true, Medical = true, Throwables = true, Other = true},
 }
+local supplyCrates = {Enabled = true, MaxDistance = 1500}
 local lplayer = Players2.LocalPlayer
 local TrackedCharacters = {}
 local PlayerESP = {}
@@ -405,117 +405,53 @@ local function create(class, properties)
     return instance
 end
 
-local INVENTORY_HEADER = 24
-local INVENTORY_TARGET = 22
+local INVENTORY_TARGET = 24
 local INVENTORY_ROW = 19
-local INVENTORY_MAX_ROWS = 8
+local INVENTORY_MAX_ROWS = 5
 local THEME_ACCENT = Color3.fromRGB(255, 0, 242)
 local THEME_TEXT = Color3.fromRGB(221, 223, 222)
 
-local function createInventoryPanel()
-    local gui = create("ScreenGui", {
-        Parent = CoreGui2, Name = "ObfHub_InventoryView", IgnoreGuiInset = true,
-        ResetOnSpawn = false, ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-        DisplayOrder = 999998, Enabled = inventory.Enabled,
-    })
+local function createInventoryPanel(section)
     local holder = create("Frame", {
-        Parent = gui, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -12, 0.5, 0),
-        Size = UDim2.fromOffset(220, INVENTORY_HEADER + INVENTORY_TARGET + INVENTORY_ROW + 10),
-        BorderSizePixel = 0, BackgroundColor3 = BLACK,
+        Parent = section.Items.Elements, Size = UDim2.new(1, 0, 0, INVENTORY_TARGET),
+        BackgroundColor3 = Color3.fromRGB(17, 19, 19), BorderSizePixel = 0,
     })
-    Library:Themify(holder, "window_outline", "BackgroundColor3")
-    local inline = create("Frame", {
-        Parent = holder, Position = UDim2.fromOffset(1, 1), Size = UDim2.new(1, -2, 1, -2),
-        BorderSizePixel = 0, BackgroundColor3 = Color3.fromRGB(25, 27, 27),
-    })
-    Library:Themify(inline, "inline", "BackgroundColor3")
-    local background = create("Frame", {
-        Parent = inline, Position = UDim2.fromOffset(1, 1), Size = UDim2.new(1, -2, 1, -2),
-        BorderSizePixel = 0, BackgroundColor3 = Color3.fromRGB(17, 19, 19), ClipsDescendants = true,
-    })
-    Library:Themify(background, "background", "BackgroundColor3")
-    local accent = create("Frame", {
-        Parent = background, Size = UDim2.new(0, 2, 1, 0), BorderSizePixel = 0,
-        BackgroundColor3 = THEME_ACCENT, ZIndex = 5,
-    })
-    Library:Themify(accent, "accent", "BackgroundColor3")
-    local header = create("Frame", {
-        Parent = background, Size = UDim2.new(1, 0, 0, INVENTORY_HEADER), Active = true,
-        BackgroundColor3 = Color3.fromRGB(20, 23, 22), BorderSizePixel = 0, ZIndex = 6,
-    })
-    Library:Themify(header, "visible_backgrounds", "BackgroundColor3")
-    local title = create("TextLabel", {
-        Parent = header, Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
-        Font = Enum.Font.Code, TextSize = 12, TextColor3 = THEME_TEXT, Text = "INVENTORY", ZIndex = 7,
-    })
-    Library:Themify(title, "text_color", "TextColor3")
-    local separator = create("Frame", {
-        Parent = background, Position = UDim2.fromOffset(3, INVENTORY_HEADER),
-        Size = UDim2.new(1, -6, 0, 1), BackgroundColor3 = THEME_ACCENT,
-        BackgroundTransparency = 0.65, BorderSizePixel = 0, ZIndex = 6,
-    })
-    Library:Themify(separator, "accent", "BackgroundColor3")
+    Library:Themify(holder, "background", "BackgroundColor3")
     local targetLabel = create("TextLabel", {
-        Parent = background, Position = UDim2.fromOffset(9, INVENTORY_HEADER + 1),
-        Size = UDim2.new(1, -18, 0, INVENTORY_TARGET), BackgroundTransparency = 1,
+        Parent = holder, Position = UDim2.fromOffset(8, 0),
+        Size = UDim2.new(1, -16, 0, INVENTORY_TARGET), BackgroundTransparency = 1,
         Font = Enum.Font.Code, TextSize = 12, TextColor3 = THEME_TEXT, Text = "No target",
-        TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 6,
+        TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
     })
     Library:Themify(targetLabel, "text_color", "TextColor3")
     local scroll = create("ScrollingFrame", {
-        Parent = background, Position = UDim2.fromOffset(0, INVENTORY_HEADER + INVENTORY_TARGET + 3),
-        Size = UDim2.new(1, 0, 0, INVENTORY_ROW + 2), CanvasSize = UDim2.fromOffset(0, INVENTORY_ROW + 2),
-        ScrollBarThickness = 2, ScrollBarImageColor3 = THEME_ACCENT,
-        BackgroundTransparency = 1, BorderSizePixel = 0, ClipsDescendants = true, ZIndex = 6,
+        Parent = holder, Position = UDim2.fromOffset(0, INVENTORY_TARGET),
+        Size = UDim2.new(1, 0, 0, 0), CanvasSize = UDim2.fromOffset(0, 0), ScrollingDirection = Enum.ScrollingDirection.Y,
+        ScrollBarThickness = 3, ScrollBarImageColor3 = THEME_ACCENT,
+        BackgroundTransparency = 1, BorderSizePixel = 0, ClipsDescendants = true,
     })
     Library:Themify(scroll, "accent", "ScrollBarImageColor3")
-    inventoryPanel.Gui, inventoryPanel.Holder, inventoryPanel.TargetLabel, inventoryPanel.Scroll = gui, holder, targetLabel, scroll
+    inventoryPanel.Section = section.Items.Section
+    inventoryPanel.Holder = holder
+    inventoryPanel.TargetLabel = targetLabel
+    inventoryPanel.Scroll = scroll
+    inventoryPanel.Section.Visible = inventory.Enabled
+end
 
-    local dragInput, dragStart, startPosition
-    Library:Connection(header.InputBegan, function(input)
-        if inventoryPanel.Dragging then return end
-        if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
-        dragInput = input
-        inventoryPanel.Dragging = true
-        dragStart = input.UserInputType == Enum.UserInputType.Touch
-            and Vector2.new(input.Position.X, input.Position.Y) or InputService2:GetMouseLocation()
-        startPosition = holder.AbsolutePosition
-    end)
-    Library:Connection(InputService2.InputChanged, function(input)
-        if not dragInput or not inventoryPanel.Dragging then return end
-        local pointer
-        if dragInput.UserInputType == Enum.UserInputType.Touch then
-            if input ~= dragInput then return end
-            pointer = Vector2.new(input.Position.X, input.Position.Y)
-        elseif input.UserInputType == Enum.UserInputType.MouseMovement then
-            pointer = InputService2:GetMouseLocation()
-        else
-            return
-        end
-        local camera = Workspace2.CurrentCamera
-        if not camera then return end
-        local viewport = camera.ViewportSize
-        local position = startPosition + (pointer - dragStart)
-        holder.AnchorPoint = Vector2.new(0, 0)
-        holder.Position = UDim2.fromOffset(
-            math.clamp(position.X, 0, math.max(0, viewport.X - holder.AbsoluteSize.X)),
-            math.clamp(position.Y, 0, math.max(0, viewport.Y - holder.AbsoluteSize.Y))
-        )
-    end)
-    Library:Connection(InputService2.InputEnded, function(input)
-        if not dragInput then return end
-        if input == dragInput or (dragInput.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseButton1) then
-            dragInput = nil
-            inventoryPanel.Dragging = false
-            inventoryPanel.NextRefresh = 0
-        end
-    end)
+local function inventoryPanelVisible()
+    if not inventory.Enabled then return false end
+    local ancestor = inventoryPanel.Holder
+    while ancestor do
+        if ancestor:IsA("GuiObject") and not ancestor.Visible then return false end
+        if ancestor:IsA("ScreenGui") then return ancestor.Enabled end
+        ancestor = ancestor.Parent
+    end
+    return false
 end
 
 local function setInventoryEnabled(enabled)
     inventory.Enabled = enabled
-    if inventoryPanel.Gui then inventoryPanel.Gui.Enabled = enabled end
-    inventoryPanel.Dragging = false
+    if inventoryPanel.Section then inventoryPanel.Section.Visible = enabled end
     inventoryPanel.Target = nil
     inventoryPanel.Signature = nil
     inventoryPanel.NextRefresh = 0
@@ -523,7 +459,7 @@ end
 
 local function updateInventoryPanel(target, now)
     local panel = inventoryPanel
-    if not inventory.Enabled or not panel.Gui or panel.Dragging then return end
+    if not inventory.Enabled or not panel.Holder then return end
     local targetName = target and (target.player and target.player.Name or "[BOT] " .. target.character.Name) or "No target"
     if panel.Target ~= target or panel.TargetLabel.Text ~= targetName then
         panel.Target = target
@@ -538,7 +474,7 @@ local function updateInventoryPanel(target, now)
     local signature = table.concat(items, "\0")
     if panel.Signature == signature then return end
     panel.Signature = signature
-    local count = math.max(1, #items)
+    local count = target and math.max(1, #items) or 0
     for index = 1, count do
         local row = panel.Rows[index]
         if not row then
@@ -552,26 +488,24 @@ local function updateInventoryPanel(target, now)
             Library:Themify(row, "text_color", "TextColor3")
             panel.Rows[index] = row
         end
-        row.Text = items[index] and formatInventoryItem(items[index]) or (target and "Empty inventory" or "-")
+        row.Text = items[index] and formatInventoryItem(items[index]) or "Empty inventory"
         row.Visible = true
     end
     for index = count + 1, #panel.Rows do panel.Rows[index].Visible = false end
-    local height = math.min(count, INVENTORY_MAX_ROWS) * INVENTORY_ROW + 2
+    local height = math.min(count, INVENTORY_MAX_ROWS) * INVENTORY_ROW
     panel.Scroll.Size = UDim2.new(1, 0, 0, height)
-    panel.Scroll.CanvasSize = UDim2.fromOffset(0, count * INVENTORY_ROW + 2)
-    panel.Holder.Size = UDim2.fromOffset(220, INVENTORY_HEADER + INVENTORY_TARGET + height + 8)
+    panel.Scroll.CanvasSize = UDim2.fromOffset(0, count * INVENTORY_ROW)
+    panel.Holder.Size = UDim2.new(1, 0, 0, INVENTORY_TARGET + height)
 end
 
 local function inventoryAimPoint(camera)
-    local center = inventory.Target == "Center" or InputService2.MouseBehavior == Enum.MouseBehavior.LockCenter
-        or (InputService2.TouchEnabled and not InputService2.KeyboardEnabled)
-    local point = center and camera.ViewportSize * 0.5 or InputService2:GetMouseLocation()
     local inset = GuiService2:GetGuiInset()
-    return point - inset
+    return camera.ViewportSize * 0.5 - inset
 end
 
 -- Cull and sort loot periodically. Project the remaining markers each rendered frame.
 local lootFolder, lootAddedConnection, lootRemovedConnection, lootGui, lastLootCamera
+local crateFolder, crateAddedConnection, crateRemovedConnection
 local trackedLoot = {}
 local nearbyLoot = {}
 local lootScreenCells = {}
@@ -714,7 +648,7 @@ local function queueLootArtwork(itemId)
         local index = 1
         while not lootArtworkStopped and index <= #lootArtworkQueue do
             local id = lootArtworkQueue[index]
-            local artwork = renderInventoryLootArtwork(id)
+            local artwork = id ~= "SupplyDrop" and renderInventoryLootArtwork(id)
             if not lootArtworkStopped then
                 artwork = artwork or renderLootSprite(id)
                 lootArtwork[id] = artwork or false
@@ -766,7 +700,8 @@ end
 local function createLootPreview(entry)
     local replica = Instance.new("Model")
     local pivot = entry.Model:GetPivot()
-    for _, part in ipairs(entry.Model:GetDescendants()) do
+    local parts = entry.Model:IsA("BasePart") and {entry.Model} or entry.Model:GetDescendants()
+    for _, part in ipairs(parts) do
         if not part:IsA("BasePart") or part.Transparency >= 1 or not part.Archivable then continue end
         local copy = part:Clone()
         if not copy then continue end
@@ -832,18 +767,19 @@ local function getLootGui()
     if not lootGui then
         lootGui = create("ScreenGui", {
             Parent = CoreGui2, Name = "ObfHub_GameTestLoot", ResetOnSpawn = false,
-            IgnoreGuiInset = false, Enabled = lootConfig.Enabled,
+            IgnoreGuiInset = false, Enabled = lootConfig.Enabled or supplyCrates.Enabled,
         })
     end
     return lootGui
 end
 
-local function trackLoot(model)
-    if model:IsA("Model") and not LOOT_HELPERS[model.Name] and not trackedLoot[model] then
-        lootTrackOrder += 1
-        trackedLoot[model] = {Model = model, NextRootCheck = 0, Order = lootTrackOrder}
-        nextLootRefresh = 0
-    end
+local function trackLoot(model, isCrate)
+    if isCrate and model.Name ~= "SupplyCrate" then return end
+    if not (model:IsA("Model") or (isCrate and model:IsA("BasePart"))) then return end
+    if LOOT_HELPERS[model.Name] or trackedLoot[model] then return end
+    lootTrackOrder += 1
+    trackedLoot[model] = {Model = model, Folder = model.Parent, IsCrate = isCrate, NextRootCheck = 0, Order = lootTrackOrder}
+    nextLootRefresh = 0
 end
 
 local function untrackLoot(model)
@@ -859,7 +795,9 @@ local function bindLoot(folder)
     if lootFolder == folder then return end
     if lootAddedConnection then lootAddedConnection:Disconnect(); lootAddedConnection = nil end
     if lootRemovedConnection then lootRemovedConnection:Disconnect(); lootRemovedConnection = nil end
-    for model in pairs(trackedLoot) do untrackLoot(model) end
+    for model, entry in pairs(trackedLoot) do
+        if not entry.IsCrate then untrackLoot(model) end
+    end
     lootFolder = folder
     table.clear(nearbyLoot)
     nextLootRefresh = 0
@@ -868,6 +806,21 @@ local function bindLoot(folder)
         lootRemovedConnection = folder.ChildRemoved:Connect(untrackLoot)
         for _, model in ipairs(folder:GetChildren()) do trackLoot(model) end
     end
+end
+
+local function bindSupplyCrates(folder)
+    if crateFolder == folder then return end
+    if crateAddedConnection then crateAddedConnection:Disconnect(); crateAddedConnection = nil end
+    if crateRemovedConnection then crateRemovedConnection:Disconnect(); crateRemovedConnection = nil end
+    for model, entry in pairs(trackedLoot) do
+        if entry.IsCrate then untrackLoot(model) end
+    end
+    crateFolder = folder
+    nextLootRefresh = 0
+    if not folder then return end
+    crateAddedConnection = folder.ChildAdded:Connect(function(model) trackLoot(model, true) end)
+    crateRemovedConnection = folder.ChildRemoved:Connect(untrackLoot)
+    for _, model in ipairs(folder:GetChildren()) do trackLoot(model, true) end
 end
 
 local function hideLoot(entry)
@@ -882,26 +835,30 @@ local function refreshLootEntries(cameraPosition, now)
     table.clear(nearbyLoot)
     local range = lootConfig.MaxDistance * STUDS_PER_METER
     local rangeSquared = range * range
+    local crateRangeSquared = (supplyCrates.MaxDistance * STUDS_PER_METER) ^ 2
     for model, entry in pairs(trackedLoot) do
-        if model.Parent ~= lootFolder then hideLoot(entry); continue end
+        if model.Parent ~= entry.Folder then hideLoot(entry); continue end
+        local isCrate = entry.IsCrate
         if entry.Name ~= model.Name then
             entry.Name = model.Name
-            entry.ItemId = getLootItemId(model)
+            entry.ItemId = isCrate and "SupplyDrop" or getLootItemId(model)
             entry.Category = lootCategory(entry.Name)
-            entry.DisplayName = formatInventoryItem(entry.Name)
+            entry.DisplayName = isCrate and "Supply Crate" or formatInventoryItem(entry.Name)
             entry.NameWidth = nil
         end
-        if LOOT_HELPERS[entry.Name] or not lootConfig.Categories[entry.Category] then hideLoot(entry); continue end
+        local shouldShow = if isCrate then supplyCrates.Enabled and entry.Name == "SupplyCrate"
+            else lootConfig.Enabled and not LOOT_HELPERS[entry.Name] and lootConfig.Categories[entry.Category]
+        if not shouldShow then hideLoot(entry); continue end
         local root = entry.Root
-        if (not root or not root:IsDescendantOf(model)) and now >= entry.NextRootCheck then
-            root = model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart", true)
+        if (not root or (root ~= model and not root:IsDescendantOf(model))) and now >= entry.NextRootCheck then
+            root = if model:IsA("BasePart") then model else model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart", true)
             entry.Root = root
             entry.NextRootCheck = now + 0.25
         end
-        if not root or not root:IsDescendantOf(model) then hideLoot(entry); continue end
+        if not root or (root ~= model and not root:IsDescendantOf(model)) then hideLoot(entry); continue end
         local delta = root.Position - cameraPosition
         local distanceSquared = delta:Dot(delta)
-        if distanceSquared > rangeSquared then hideLoot(entry); continue end
+        if distanceSquared > (isCrate and crateRangeSquared or rangeSquared) then hideLoot(entry); continue end
 
         if not entry.NameWidth then
             local plainName = entry.DisplayName:gsub("<[^>]*>", "")
@@ -909,13 +866,14 @@ local function refreshLootEntries(cameraPosition, now)
             entry.NameWidth = math.clamp(math.ceil(bounds.X) + 1, 1, LOOT_NAME_LIMIT)
         end
         entry.DistanceSquared = distanceSquared
-        entry.Distance = lootConfig.ShowDistance and math.floor(math.sqrt(distanceSquared) / STUDS_PER_METER) or nil
+        entry.Distance = (isCrate or lootConfig.ShowDistance) and math.floor(math.sqrt(distanceSquared) / STUDS_PER_METER) or nil
         entry.HeightOffset = Vector3.new(0, root.Size.Y * 0.5 + 0.15, 0)
         entry.TextInset = lootConfig.ShowIcons and LOOT_ICON_SLOT or LOOT_CARD_PADDING
         entry.CardWidth = entry.TextInset + entry.NameWidth + (entry.Distance and LOOT_DISTANCE_WIDTH or LOOT_CARD_PADDING)
         table.insert(nearbyLoot, entry)
     end
     table.sort(nearbyLoot, function(left, right)
+        if left.IsCrate ~= right.IsCrate then return left.IsCrate == true end
         if left.DistanceSquared == right.DistanceSquared then return left.Order < right.Order end
         return left.DistanceSquared < right.DistanceSquared
     end)
@@ -946,12 +904,14 @@ local function createLootLabel(entry)
     })
     create("UICorner", {Parent = label, CornerRadius = UDim.new(0, 5)})
     create("UIStroke", {
-        Parent = label, Color = Color3.fromRGB(92, 102, 114), Transparency = 0.57, Thickness = 1,
+        Parent = label, Color = entry.IsCrate and Color3.fromRGB(238, 174, 69) or Color3.fromRGB(92, 102, 114),
+        Transparency = entry.IsCrate and 0.2 or 0.57, Thickness = 1,
     })
     entry.Label = label
     entry.NameLabel = create("TextLabel", {
         Parent = label, BackgroundTransparency = 1,
-        Font = LOOT_FONT, TextSize = LOOT_TEXT_SIZE, TextColor3 = Color3.fromRGB(242, 244, 247),
+        Font = LOOT_FONT, TextSize = LOOT_TEXT_SIZE,
+        TextColor3 = entry.IsCrate and Color3.fromRGB(255, 213, 145) or Color3.fromRGB(242, 244, 247),
         Text = "", TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, RichText = true,
     })
     entry.DistanceLabel = create("TextLabel", {
@@ -1004,12 +964,15 @@ local function drawLoot(entry, camera, stride, now)
     end
 end
 
-local function setLootEnabled(enabled)
-    lootConfig.Enabled = enabled
+local function setWorldMarkersEnabled(settings, enabled)
+    settings.Enabled = enabled
     nextLootRefresh = 0
-    if lootGui then lootGui.Enabled = enabled end
+    if lootGui then lootGui.Enabled = lootConfig.Enabled or supplyCrates.Enabled end
     if not enabled then
-        for _, entry in pairs(trackedLoot) do hideLoot(entry) end
+        local isCrateToggle = settings == supplyCrates
+        for _, entry in pairs(trackedLoot) do
+            if (entry.IsCrate == true) == isCrateToggle then hideLoot(entry) end
+        end
     end
 end
 
@@ -1260,6 +1223,36 @@ function PlayerESP:HideAll()
     self.elements.Chams.Enabled = false
 end
 
+function PlayerESP:UpdateWeaponIcon()
+    local e = self.elements
+    local icon = e.WeaponIcon
+    local itemId = self.weaponItemId
+    local artwork
+    if weapons.Enabled and weapons.ShowIcons and itemId then
+        artwork = lootArtwork[itemId]
+        if artwork == nil then queueLootArtwork(itemId) end
+    end
+    if type(artwork) ~= "table" then
+        if icon and icon.Visible then icon.Visible = false end
+        return
+    end
+    if not icon then
+        icon = create("ImageLabel", {
+            Parent = e.Weapon, Position = UDim2.new(0.5, 0, 1, -2), AnchorPoint = Vector2.new(0.5, 0),
+            Size = UDim2.fromOffset(36, 16), ScaleType = Enum.ScaleType.Fit,
+            BackgroundTransparency = 1, ZIndex = e.Weapon.ZIndex,
+        })
+        e.WeaponIcon = icon
+    end
+    if self.weaponArtwork ~= artwork then
+        self.weaponArtwork = artwork
+        icon.Image = artwork.Image
+        icon.ImageRectOffset = artwork.Offset
+        icon.ImageRectSize = artwork.Size
+    end
+    if not icon.Visible then icon.Visible = true end
+end
+
 function PlayerESP:Step(root, screen, distance, health, maxHealth)
     if not root then self:HideAll(); return end
     if not self.container then self:CreateElements() end
@@ -1334,12 +1327,15 @@ function PlayerESP:Step(root, screen, distance, health, maxHealth)
     end
     if weapons.Enabled and frame.now >= self.nextWeaponCheck then
         self.nextWeaponCheck = frame.now + 0.2
-        local text = friendlyItemName(getEquipped(self.character))
+        local equipped = getEquipped(self.character)
+        self.weaponItemId = equipped ~= "None" and (lootIconNames[lootIconKey(equipped)] or equipped) or nil
+        local text = friendlyItemName(equipped)
         if self.weaponText ~= text then
             self.weaponText = text
             e.Weapon.Text = text
         end
     end
+    if weapons.ShowIcons or e.WeaponIcon then self:UpdateWeaponIcon() end
     self:UpdateFade(distance)
 end
 
@@ -1388,17 +1384,20 @@ end
 Library:Connection(Workspace2.ChildAdded, function(child)
     if child.Name == "Live" then bindLive(child) end
     if child.Name == "Loot" then bindLoot(child) end
+    if child.Name == "Crates" then bindSupplyCrates(child) end
 end)
 Library:Connection(Workspace2.ChildRemoved, function(child)
     if child == liveFolder then bindLive(Workspace2:FindFirstChild("Live")) end
     if child == lootFolder then bindLoot(Workspace2:FindFirstChild("Loot")) end
+    if child == crateFolder then bindSupplyCrates(Workspace2:FindFirstChild("Crates")) end
 end)
 bindLive(Workspace2:FindFirstChild("Live"))
 bindLoot(Workspace2:FindFirstChild("Loot"))
-createInventoryPanel()
+bindSupplyCrates(Workspace2:FindFirstChild("Crates"))
 
 Library:Connection(RunService2.RenderStepped, function(dt)
-    if not ESP.AutoStep or (not ESP.Enabled and not inventory.Enabled) then return end
+    local inventoryVisible = inventoryPanelVisible()
+    if not ESP.AutoStep or (not ESP.Enabled and not inventoryVisible) then return end
     local camera = Workspace2.CurrentCamera
     if not camera then
         for _, esp in pairs(TrackedCharacters) do esp:HideAll() end
@@ -1419,7 +1418,7 @@ Library:Connection(RunService2.RenderStepped, function(dt)
         rotationAngle = -45
     end
     frame.rotation = rotationAngle
-    local aim = inventory.Enabled and inventoryAimPoint(camera) or nil
+    local aim = inventoryVisible and inventoryAimPoint(camera) or nil
     local closest, closestDistance = nil, math.huge
     for _, esp in pairs(TrackedCharacters) do
         local root, screen, distance, health, maxHealth = esp:Check()
@@ -1432,11 +1431,11 @@ Library:Connection(RunService2.RenderStepped, function(dt)
             end
         end
     end
-    updateInventoryPanel(closest, frame.now)
+    if aim then updateInventoryPanel(closest, frame.now) end
 end)
 
 Library:Connection(RunService2.RenderStepped, function()
-    if not lootConfig.Enabled then return end
+    if not lootConfig.Enabled and not supplyCrates.Enabled then return end
     local camera = Workspace2.CurrentCamera
     if not camera then
         lastLootCamera = nil
@@ -1504,14 +1503,15 @@ function Library:Unload()
     bindLive(nil)
     lootArtworkStopped = true
     bindLoot(nil)
+    bindSupplyCrates(nil)
     if lootGui then lootGui:Destroy(); lootGui = nil end
     if espGui then espGui:Destroy(); espGui = nil end
-    if inventoryPanel.Gui then inventoryPanel.Gui:Destroy(); table.clear(inventoryPanel) end
+    table.clear(inventoryPanel)
     return unloadLibrary(self)
 end
 
 -- ================================================================
--- UI  (Visuals tab only)
+-- MENU
 -- ================================================================
 local Window = Library:Window({ Prefix = "Obf", Suffix = "Hub" })
 
@@ -1521,20 +1521,30 @@ local Tabs = {
     Combat = Window:Tab({ Name = "Combat", Icon = "crosshair" }),
 }
 
-local Section  = Tabs.Visuals:Section({ Name = "Players",     Side = "Left"  })
-local Preview  = Tabs.Visuals:Section({ Name = "ESP Preview", Side = "Right" })
+local function visualsSection(name, side, order)
+    local section = Tabs.Visuals:Section({Name = name, Side = side})
+    section.Items.Section.LayoutOrder = order
+    return section
+end
 
--- Toggles & sliders
-Section:Toggle({ Name = "Enable ESP",      Default = false,                          Callback = setESPEnabled })
-Section:Slider({ Name = "Max Distance",    Flag = "ESP_MaxDist", Min = 0, Max = 800, Default = 200, Decimal = 1, Callback = function(v) ESP.MaxDistance = v end })
-Section:Toggle({ Name = "Team Check",      Default = false,                          callback = function(v) ESP.TeamCheck = v end })
+local General = visualsSection("General", "Left", 1)
+local PlayerLabels = visualsSection("Player Labels", "Left", 2)
+local BoxSettings = visualsSection("Boxes", "Left", 3)
+local HealthSettings = visualsSection("Health", "Left", 4)
+local ChamsSettings = visualsSection("Chams", "Left", 5)
+local Preview = visualsSection("ESP Preview", "Right", 1)
+local InventorySection = visualsSection("Inventory Viewer", "Right", 2)
+General:Toggle({ Name = "Enable ESP",      Default = false,                          Callback = setESPEnabled })
+General:Slider({ Name = "Max Distance",    Flag = "ESP_MaxDist", Min = 0, Max = 800, Default = 200, Decimal = 1, Callback = function(v) ESP.MaxDistance = v end })
+General:Toggle({ Name = "Team Check",      Default = false,                          callback = function(v) ESP.TeamCheck = v end })
+General:Toggle({ Name = "Show Inventory", Flag = "GameTest_Inventory", Default = true, Callback = setInventoryEnabled })
 
-local boxesFillT = Section:Toggle({ Name = "Boxes Fill", Default = false, callback = function(v) ESP.Drawing.Boxes.Filled.Enabled = v; invalidateStyle() end })
+local boxesFillT = BoxSettings:Toggle({ Name = "Boxes Fill", Default = false, callback = function(v) ESP.Drawing.Boxes.Filled.Enabled = v; invalidateStyle() end })
 boxesFillT:Colorpicker({ Name = "Fill 1", Flag = "BF1", Color = ESP.Drawing.Boxes.GradientFillRGB1, Callback = function(c) ESP.Drawing.Boxes.GradientFillRGB1 = c; invalidateStyle() end })
 boxesFillT:Colorpicker({ Name = "Fill 2", Flag = "BF2", Color = ESP.Drawing.Boxes.GradientFillRGB2, Callback = function(c) ESP.Drawing.Boxes.GradientFillRGB2 = c; invalidateStyle() end })
 
-Section:Toggle({ Name = "Boxes Animate",   Default = true,  callback = function(v) ESP.Drawing.Boxes.Animate = v; invalidateStyle() end })
-Section:Dropdown({ Name = "Box Type", Flag = "BoxType", Options = {"Full","Corners","Disabled"}, Default = "Corners",
+BoxSettings:Toggle({ Name = "Boxes Animate",   Default = true,  callback = function(v) ESP.Drawing.Boxes.Animate = v; invalidateStyle() end })
+BoxSettings:Dropdown({ Name = "Box Type", Flag = "BoxType", Options = {"Full","Corners","Disabled"}, Default = "Corners",
     Callback = function(o)
         if o == "Full"     then ESP.Drawing.Boxes.Full.Enabled=true;  ESP.Drawing.Boxes.Corner.Enabled=false
         elseif o=="Corners"    then ESP.Drawing.Boxes.Full.Enabled=false; ESP.Drawing.Boxes.Corner.Enabled=true
@@ -1543,35 +1553,36 @@ Section:Dropdown({ Name = "Box Type", Flag = "BoxType", Options = {"Full","Corne
     end
 })
 
-Section:Toggle({ Name = "Show Names",      Default = true,  callback = function(v) ESP.Drawing.Names.Enabled = v; invalidateStyle() end })
+PlayerLabels:Toggle({ Name = "Show Names",      Default = true,  callback = function(v) ESP.Drawing.Names.Enabled = v; invalidateStyle() end })
 
-local weapT = Section:Toggle({ Name = "Show Weapons", Default = true, callback = function(v) ESP.Drawing.Weapons.Enabled = v; invalidateStyle() end })
+local weapT = PlayerLabels:Toggle({ Name = "Show Weapons", Default = true, callback = function(v) ESP.Drawing.Weapons.Enabled = v; invalidateStyle() end })
 weapT:Colorpicker({ Name = "Weapon Color", Flag = "WeapC", Color = ESP.Drawing.Weapons.WeaponTextRGB, Callback = function(c) ESP.Drawing.Weapons.WeaponTextRGB = c; invalidateStyle() end })
 
-Section:Toggle({ Name = "Distance",        Default = true,  callback = function(v) ESP.Drawing.Distances.Enabled = v; invalidateStyle() end })
-Section:Toggle({ Name = "Show Inventory", Flag = "GameTest_Inventory", Default = true, Callback = setInventoryEnabled })
-Section:Dropdown({ Name = "Inventory Target", Flag = "GameTest_InventoryTarget", Options = {"Mouse", "Center"}, Default = "Mouse",
-    Callback = function(value) inventory.Target = value end })
+PlayerLabels:Toggle({Name = "Weapon Icons", Flag = "GameTest_PlayerWeaponIcons", Default = false,
+    Callback = function(value) weapons.ShowIcons = value end})
+PlayerLabels:Toggle({ Name = "Distance",        Default = true,  callback = function(v) ESP.Drawing.Distances.Enabled = v; invalidateStyle() end })
 
-local healthT = Section:Toggle({ Name = "Healthbar", Default = true, callback = function(v) ESP.Drawing.Healthbar.Enabled = v; invalidateStyle() end })
-Section:Toggle({ Name = "Healthbar Text",  Default = true,  callback = function(v) ESP.Drawing.Healthbar.HealthText = v; invalidateStyle() end })
+local healthT = HealthSettings:Toggle({ Name = "Healthbar", Default = true, callback = function(v) ESP.Drawing.Healthbar.Enabled = v; invalidateStyle() end })
+HealthSettings:Toggle({ Name = "Healthbar Text",  Default = true,  callback = function(v) ESP.Drawing.Healthbar.HealthText = v; invalidateStyle() end })
 healthT:Colorpicker({ Name = "HP G1", Flag = "G1", Color = ESP.Drawing.Healthbar.GradientRGB1, Callback = function(c) ESP.Drawing.Healthbar.GradientRGB1 = c; invalidateStyle() end })
 healthT:Colorpicker({ Name = "HP G2", Flag = "G2", Color = ESP.Drawing.Healthbar.GradientRGB2, Callback = function(c) ESP.Drawing.Healthbar.GradientRGB2 = c; invalidateStyle() end })
 healthT:Colorpicker({ Name = "HP G3", Flag = "G3", Color = ESP.Drawing.Healthbar.GradientRGB3, Callback = function(c) ESP.Drawing.Healthbar.GradientRGB3 = c; invalidateStyle() end })
 
-local chamsT = Section:Toggle({ Name = "Chams", Default = true, callback = function(v) ESP.Drawing.Chams.Enabled = v; invalidateStyle() end })
-Section:Toggle({ Name = "Thermal Effect",  Default = true,  callback = function(v) ESP.Drawing.Chams.Thermal = v; invalidateStyle() end })
-Section:Toggle({ Name = "Visible Check",   Default = false, callback = function(v) ESP.Drawing.Chams.VisibleCheck = v; invalidateStyle() end })
+local chamsT = ChamsSettings:Toggle({ Name = "Chams", Default = true, callback = function(v) ESP.Drawing.Chams.Enabled = v; invalidateStyle() end })
+ChamsSettings:Toggle({ Name = "Thermal Effect",  Default = true,  callback = function(v) ESP.Drawing.Chams.Thermal = v; invalidateStyle() end })
+ChamsSettings:Toggle({ Name = "Visible Check",   Default = false, callback = function(v) ESP.Drawing.Chams.VisibleCheck = v; invalidateStyle() end })
 chamsT:Colorpicker({ Name = "Outline", Flag = "ChamsO", Color = ESP.Drawing.Chams.OutlineRGB, Callback = function(c) ESP.Drawing.Chams.OutlineRGB = c; invalidateStyle() end })
 chamsT:Colorpicker({ Name = "Fill",    Flag = "ChamsF", Color = ESP.Drawing.Chams.FillRGB,    Callback = function(c) ESP.Drawing.Chams.FillRGB    = c; invalidateStyle() end })
 
 -- ESP preview widget (right side)
 Library:ESPPreview(Preview, ESP)
+createInventoryPanel(InventorySection)
 
 -- Loot ESP controls
 local LootSection = Tabs.Loot:Section({ Name = "Loot ESP", Side = "Left" })
 local LootFilters = Tabs.Loot:Section({ Name = "Categories", Side = "Right" })
-LootSection:Toggle({ Name = "Enable Loot ESP", Flag = "GameTest_LootEnabled", Default = false, Callback = setLootEnabled })
+LootSection:Toggle({ Name = "Enable Loot ESP", Flag = "GameTest_LootEnabled", Default = false,
+    Callback = function(value) setWorldMarkersEnabled(lootConfig, value) end })
 LootSection:Slider({ Name = "Loot Distance", Flag = "GameTest_LootDistance", Min = 0, Max = 800, Default = lootConfig.MaxDistance, Decimal = 1,
     Callback = function(value) lootConfig.MaxDistance = value; nextLootRefresh = 0 end })
 LootSection:Toggle({ Name = "Show Loot Distance", Flag = "GameTest_LootShowDistance", Default = true,
@@ -1585,6 +1596,15 @@ for _, category in ipairs({"Weapons", "Ammo", "Gear", "Attachments", "Medical", 
     LootFilters:Toggle({ Name = name, Flag = "GameTest_Loot_" .. name, Default = true,
         Callback = function(value) lootConfig.Categories[name] = value; nextLootRefresh = 0 end })
 end
+
+local SupplySection = Tabs.Loot:Section({Name = "Supply Crates", Side = "Left"})
+LootSection.Items.Section.LayoutOrder = 1
+SupplySection.Items.Section.LayoutOrder = 2
+SupplySection:Toggle({Name = "Supply Crate ESP", Flag = "GameTest_SupplyCrates", Default = supplyCrates.Enabled,
+    Callback = function(value) setWorldMarkersEnabled(supplyCrates, value) end})
+SupplySection:Slider({Name = "Crate Distance", Flag = "GameTest_SupplyCrateDistance", Min = 0, Max = 5000,
+    Default = supplyCrates.MaxDistance, Decimal = 1, Suffix = " m",
+    Callback = function(value) supplyCrates.MaxDistance = value; nextLootRefresh = 0 end})
 
 -- Silent aim is off until explicitly enabled; settings may be adjusted first.
 local AimSection = Tabs.Combat:Section({Name = "Silent Aim", Side = "Left"})
