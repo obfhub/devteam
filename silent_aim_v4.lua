@@ -16,6 +16,8 @@
 	hook. The UI toggle disables redirects and future ViewStream holds, but
 	cannot remove installed hooks; rejoin before switching to another version.
 
+	Revision 9 tries small interior points of an exposed Head if its center
+	is obstructed; no path checks are bypassed.
 	Revision 8 keeps Head at 50m or closer and offers Random/Closest
 	visible body-part targeting beyond 50m.
 	Revision 7 picks the visible aim part nearest the crosshair center;
@@ -540,6 +542,43 @@ local function pathBlocked(origin, aimPoint, target)
 	return false
 end
 
+-- Preserve center-head aiming when clear. If the center is behind a thin
+-- obstruction, try points well inside the hitbox instead of shooting through it.
+local headOffsets = {
+	Vector3.new(0, 0, 0),
+	Vector3.new(-0.24, 0, 0), Vector3.new(0.24, 0, 0),
+	Vector3.new(0, -0.2, 0), Vector3.new(0, 0.2, 0),
+	Vector3.new(-0.24, -0.2, 0), Vector3.new(0.24, -0.2, 0),
+	Vector3.new(-0.24, 0.2, 0), Vector3.new(0.24, 0.2, 0),
+}
+
+local function visibleHeadPoint(head, target, camPos, look, muzzleOrigin, viewOrigin)
+	local cf, size = head.CFrame, head.Size
+	local minDot = math.cos(math.rad(Config.FOV * 0.5))
+	local bestPoint, bestDot, bestDist = nil, nil, nil
+	for i, offset in ipairs(headOffsets) do
+		local point = i == 1 and head.Position
+			or cf.PointToWorldSpace(cf, Vector3.new(offset.X * size.X, offset.Y * size.Y, 0))
+		local delta = point - camPos
+		local dist = delta.Magnitude
+		if dist > 1 and dist <= Config.MaxDistance then
+			local alignment = dot(delta, look) / dist
+			if alignment >= minDot
+				and not pathBlocked(camPos, point, target)
+				and (not muzzleOrigin or not pathBlocked(muzzleOrigin, point, target))
+				and (not viewOrigin or not pathBlocked(viewOrigin, point, target)) then
+				if i == 1 then
+					return point, dist, alignment
+				end
+				if not bestDot or alignment > bestDot then
+					bestPoint, bestDot, bestDist = point, alignment, dist
+				end
+			end
+		end
+	end
+	return bestPoint, bestDist, bestDot
+end
+
 -- Use the game's actual damageable body-part names, not accessories or root parts.
 local bodyPartNames = { "Head", "Torso", "Left Arm", "Right Arm", "Left Leg", "Right Leg" }
 
@@ -580,19 +619,18 @@ local function chooseHitPart(target, head, camPos, camLook, muzzleOrigin)
 	return best
 end
 
-local function findTarget(camPos, look)
+local function findTarget(camPos, look, muzzleOrigin, viewOrigin)
 	local live = Workspace.FindFirstChild(Workspace, "Live")
 	if not live then
 		return nil
 	end
-	local minDot = math.cos(math.rad(Config.FOV * 0.5))
 	local myChar = LocalPlayer.Character
 	local teamChar = myChar
 	if teamChar == nil or teamChar.Parent ~= live then
 		teamChar = live:FindFirstChild(LocalPlayer.Name) or teamChar
 	end
 	local localTeam = Config.TeamCheck and getTeamId(teamChar) or nil
-	local best, bestDot, bestDistance, bestAngle = nil, nil, nil, nil
+	local best, bestDot, bestDistance, bestAngle, bestPoint = nil, nil, nil, nil, nil
 	local children = live.GetDescendants(live)
 	for i = 1, #children do
 		local model = children[i]
@@ -603,27 +641,21 @@ local function findTarget(camPos, look)
 				local allowed = (owner ~= nil and Config.TargetPlayers) or (owner == nil and Config.TargetBots)
 				if allowed and (not localTeam or getTeamId(model) ~= localTeam) then
 					local part = getAimPart(model)
-					if part then
-						local delta = part.Position - camPos
-						local dist = delta.Magnitude
-						if dist > 1 and dist <= Config.MaxDistance then
-							local d = dot(delta, look) / dist
-							if d >= minDot and not pathBlocked(camPos, part.Position, model) then
-								local angle = math.deg(math.acos(math.clamp(d, -1, 1)))
-								-- Visibility and FOV are gates; alignment wins.
-								-- Distance is only a tie-breaker for the same angle.
-								if not bestDot or d > bestDot
-									or (d == bestDot and dist < bestDistance) then
-									best, bestDot, bestDistance, bestAngle = model, d, dist, angle
-								end
-							end
+					if part and part.Name == "Head" and part.IsA(part, "BasePart") then
+						local point, dist, d = visibleHeadPoint(part, model, camPos, look, muzzleOrigin, viewOrigin)
+						if point and (not bestDot or d > bestDot
+							or (d == bestDot and dist < bestDistance)) then
+							best = model
+							bestDot, bestDistance = d, dist
+							bestAngle = math.deg(math.acos(math.clamp(d, -1, 1)))
+							bestPoint = point
 						end
 					end
 				end
 			end
 		end
 	end
-	return best, bestDistance, bestAngle
+	return best, bestDistance, bestAngle, bestPoint
 end
 
 -- Conservative preflight: the game's local bullet simulation sends claims for
@@ -632,7 +664,8 @@ end
 -- ── Redirect computation (no side effects; returns info table or nil) ──
 
 local function computeRedirect(payload, camPos, camLook)
-	local target = findTarget(camPos, camLook)
+	local viewOrigin = typeof(payload.from) == "Vector3" and payload.from or nil
+	local target, _, _, headPoint = findTarget(camPos, camLook, payload.origin, viewOrigin)
 	if not target then
 		return nil, "no target"
 	end
@@ -673,7 +706,7 @@ local function computeRedirect(payload, camPos, camLook)
 		end
 	end
 
-	local pos = part.Position
+	local pos = part == head and headPoint or part.Position
 	local root = target.FindFirstChild(target, "HumanoidRootPart")
 	local vel = Config.Lead and root and root.AssemblyLinearVelocity or Vector3.new(0, 0, 0)
 	if vel.Magnitude < 1 then
@@ -769,6 +802,7 @@ local function computeRedirect(payload, camPos, camLook)
 		target = target,
 		name = target.Name,
 		partName = part.Name,
+		headOffset = part == head and (pos - head.Position).Magnitude or 0,
 		hitPartMode = (head.Position - camPos).Magnitude <= Config.HitPartThresholdStuds and "Head (<=50m)" or Config.HitPartMode,
 		newDir = newDir,
 		lookDir = lookDir,
@@ -1182,8 +1216,8 @@ local function handleWeaponFire(method, args)
 			end
 		end
 		dbg("redirect", string.format(
-			"#%d -> %s part=%s mode=%s (%s) speed=%.2f drag=%.4f zero=%.3fdeg(%s) hold=%.3fdeg resid=%.4f | turn=%.2f deg parallax=%.2f cameraCorrection=%.2f cameraDerived=%s practiceNoView=%s | view produced=%d held=%d shots=%d sent=%d | origin=%s dir=%s look=%s",
-			State.Redirects, info.name, info.partName, info.hitPartMode, uid, info.speed, info.drag,
+			"#%d -> %s part=%s headOffset=%.2f mode=%s (%s) speed=%.2f drag=%.4f zero=%.3fdeg(%s) hold=%.3fdeg resid=%.4f | turn=%.2f deg parallax=%.2f cameraCorrection=%.2f cameraDerived=%s practiceNoView=%s | view produced=%d held=%d shots=%d sent=%d | origin=%s dir=%s look=%s",
+			State.Redirects, info.name, info.partName, info.headOffset, info.hitPartMode, uid, info.speed, info.drag,
 			math.deg(info.zero), info.zeroOk and "live" or (info.freshParams and "miss" or "stale"),
 			math.deg(math.acos(math.clamp(dot(unit(info.lookDir), unit(info.newDir)), -1, 1))),
 			resid, turn, info.parallax, info.correction, tostring(info.cameraDerived), tostring(info.practiceNoView), State.ViewProduced, State.ViewHeld, State.ViewShotProduced, State.ViewSent,
@@ -1371,7 +1405,7 @@ if DEBUG then
 		tostring(Config.RewriteLook), tostring(Config.RewriteViewStream), tostring(Config.TestMiss)))
 end
 
-local Controller = {Revision = 8}
+local Controller = {Revision = 9}
 
 function Controller:SetEnabled(enabled)
 	if enabled and (not Ballistics or not raw.pelletDirs or not ViewStream
