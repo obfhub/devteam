@@ -80,7 +80,7 @@ local function flightTime(distance)
 	return -math.log(remaining) / drag
 end
 
-local function selectTarget(camera)
+local function selectTarget(camera, preferredCharacter)
 	local live = Workspace:FindFirstChild("Live")
 	if not live then return nil, "workspace.Live not found" end
 
@@ -89,7 +89,7 @@ local function selectTarget(camera)
 	local minDot = math.cos(math.rad(math.clamp(Config.FOV, 2, 90) * 0.5))
 	local localCharacter = LocalPlayer.Character
 	local localTeam = Config.TeamCheck and getTeamId(localCharacter) or nil
-	local best, bestDot, bestDistance
+	local best, bestDot, bestDistance, preferred
 	local candidates, inFov = 0, 0
 	local nearestAngle, nearestDistance = nil, nil
 
@@ -114,15 +114,22 @@ local function selectTarget(camera)
 					if distance <= Config.MaxDistance and alignment >= minDot then
 						inFov += 1
 						if hasClearPath(origin, part.Position, character)
-							and (not bestDot or alignment > bestDot
-								or (alignment == bestDot and distance < bestDistance)) then
-							best, bestDot, bestDistance = {Character = character, Part = part}, alignment, distance
+							then
+							local candidate = {Character = character, Part = part}
+							if character == preferredCharacter then
+								preferred = candidate
+							end
+							if not bestDot or alignment > bestDot
+								or (alignment == bestDot and distance < bestDistance) then
+								best, bestDot, bestDistance = candidate, alignment, distance
+							end
 						end
 					end
 				end
 			end
 		end
 	end
+	if preferred then return preferred, "holding target" end
 	if best then return best, "target acquired" end
 	if candidates == 0 then return nil, "no eligible living players or bots in workspace.Live" end
 	if inFov == 0 then
@@ -132,12 +139,13 @@ local function selectTarget(camera)
 	return nil, "all candidates are blocked"
 end
 
-local Controller = {Revision = 3}
+local Controller = {Revision = 4}
 local bindName = "StandalonePredictiveCameraLock"
 local lastStatus = "disabled"
 local lastStatusPrint = 0
 local scriptableCamera
 local previousCameraType
+local lockedCharacter
 
 local function restoreCameraMode()
 	if scriptableCamera and scriptableCamera.Parent
@@ -150,7 +158,15 @@ local function restoreCameraMode()
 end
 
 local function takeCameraControl(camera)
-	if scriptableCamera == camera then return end
+	if scriptableCamera == camera then
+		-- The game may change CameraType back to Custom during respawn or a
+		-- camera-mode refresh. Scriptable prevents PlayerModule:Update from
+		-- writing a competing CFrame while the lock owns this camera.
+		if camera.CameraType ~= Enum.CameraType.Scriptable then
+			camera.CameraType = Enum.CameraType.Scriptable
+		end
+		return
+	end
 	restoreCameraMode()
 	scriptableCamera = camera
 	previousCameraType = camera.CameraType
@@ -165,9 +181,10 @@ function Controller:SetEnabled(enabled)
 			if not Config.Enabled then return end
 			local camera = Workspace.CurrentCamera
 			if not camera then return end
-			local selected, reason = selectTarget(camera)
+			local selected, reason = selectTarget(camera, lockedCharacter)
 			lastStatus = reason
 			if not selected then
+				lockedCharacter = nil
 				restoreCameraMode()
 				local now = os.clock()
 				if Config.Debug and now - lastStatusPrint >= 1 then
@@ -177,6 +194,7 @@ function Controller:SetEnabled(enabled)
 				return
 			end
 
+			lockedCharacter = selected.Character
 			takeCameraControl(camera)
 			local origin = camera.CFrame.Position
 			local part = selected.Part
@@ -188,13 +206,19 @@ function Controller:SetEnabled(enabled)
 				aimPoint += velocity * time
 			end
 
-			local desired = CFrame.lookAt(origin, aimPoint, camera.CFrame.UpVector)
+			local desired = CFrame.lookAt(origin, aimPoint, Vector3.yAxis)
 			local alpha = 1 - math.exp(-math.max(Config.Smoothness, 0) * math.max(dt, 0))
-			camera.CFrame = camera.CFrame:Lerp(desired, alpha)
+			local current = camera.CFrame
+			local dot = math.clamp(current.LookVector:Dot(desired.LookVector), -1, 1)
+			local angle = math.acos(dot)
+			if angle > math.rad(0.025) then
+				camera.CFrame = current:Lerp(desired, alpha)
+			end
 		end)
 		if Config.Debug then print("[CameraLock] enabled; scanning players and bots") end
 	else
 		RunService:UnbindFromRenderStep(bindName)
+		lockedCharacter = nil
 		restoreCameraMode()
 		lastStatus = "disabled"
 		if Config.Debug then print("[CameraLock] disabled") end
@@ -208,7 +232,7 @@ end
 function Controller:GetSelectedTarget()
 	local camera = Workspace.CurrentCamera
 	if not camera then return nil, "camera unavailable" end
-	local selected, reason = selectTarget(camera)
+	local selected, reason = selectTarget(camera, lockedCharacter)
 	return selected and selected.Character or nil, reason
 end
 
