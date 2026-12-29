@@ -69,362 +69,423 @@ local ESP = {
 }
 
 -- ================================================================
--- TEAM HELPERS
--- ================================================================
-local TEAM_FOLDERS    = { "Hostages", "Terrorists", "Counter-Terrorists" }
-local PlayerTeamCache = {}
-
-local function getTeamFolders()
-    local chars = Workspace2:FindFirstChild("Characters")
-    if not chars then return {} end
-    local folders = {}
-    for _, name in ipairs(TEAM_FOLDERS) do
-        local f = chars:FindFirstChild(name)
-        if f then folders[name] = f end
-    end
-    return folders
-end
-
-local function refreshPlayerTeam(player)
-    local character = player.Character
-    if not character then PlayerTeamCache[player] = nil; return end
-    for folderName, folder in pairs(getTeamFolders()) do
-        if character.Parent == folder then
-            PlayerTeamCache[player] = folderName; return
-        end
-    end
-    PlayerTeamCache[player] = nil
-end
-
-local function isSameTeam(a, b)
-    if not a or not b then return false end
-    local tA, tB = PlayerTeamCache[a], PlayerTeamCache[b]
-    return tA and tB and tA == tB
-end
-
-local function watchPlayer(player)
-    refreshPlayerTeam(player)
-    player.CharacterAdded:Connect(function() task.wait(0.2); refreshPlayerTeam(player) end)
-    player.CharacterRemoving:Connect(function() PlayerTeamCache[player] = nil end)
-end
-
-for _, p in ipairs(Players2:GetPlayers()) do watchPlayer(p) end
-Players2.PlayerAdded:Connect(watchPlayer)
-Players2.PlayerRemoving:Connect(function(p) PlayerTeamCache[p] = nil end)
-task.spawn(function()
-    while true do
-        task.wait(2)
-        for _, p in ipairs(Players2:GetPlayers()) do refreshPlayerTeam(p) end
-    end
-end)
-
--- ================================================================
--- UTILS
--- ================================================================
-local Utils = {}
-function Utils:Create(Class, Props)
-    local inst = typeof(Class) == "string" and Instance.new(Class) or Class
-    for k, v in pairs(Props) do inst[k] = v end
-    return inst
-end
-function Utils:FadeOutOnDist(element, distance)
-    local t = math.max(0.1, 1 - (distance / ESP.MaxDistance))
-    if element:IsA("TextLabel")  then element.TextTransparency       = 1 - t
-    elseif element:IsA("ImageLabel") then element.ImageTransparency  = 1 - t
-    elseif element:IsA("UIStroke")   then element.Transparency       = 1 - t
-    elseif element:IsA("Frame")      then element.BackgroundTransparency = 1 - t
-    elseif element:IsA("Highlight")  then element.FillTransparency   = 1 - t; element.OutlineTransparency = 1 - t end
-end
-
--- ================================================================
 -- PLAYER ESP
 -- ================================================================
-local PlayerESP    = {}; PlayerESP.__index = PlayerESP
+local drawing = ESP.Drawing
+local boxes = drawing.Boxes
+local chams = drawing.Chams
+local healthbar = drawing.Healthbar
+local names = drawing.Names
+local distances = drawing.Distances
+local weapons = drawing.Weapons
+local lplayer = Players2.LocalPlayer
 local TrackedPlayers = {}
-local lplayer      = Players2.LocalPlayer
-local camera       = Workspace2.CurrentCamera
-local RotationAngle = -45
-local Tick         = tick()
+local PlayerESP = {}
+PlayerESP.__index = PlayerESP
 
+local TEAM_FOLDERS = {Hostages = true, Terrorists = true, ["Counter-Terrorists"] = true}
 local SPECIAL_NAME = "ObfHub"
+local WHITE = Color3.fromRGB(255, 255, 255)
+local BLACK = Color3.fromRGB(0, 0, 0)
+local HEALTH_COLORS = {
+    Color3.fromRGB(255, 0, 0), Color3.fromRGB(255, 170, 0),
+    Color3.fromRGB(255, 255, 0), Color3.fromRGB(0, 255, 0),
+}
+local styleVersion = 0
+local style = {Version = -1}
+local espGui
+local frame = {}
+local rotationAngle = -45
+local FOV_SCALE = math.tan(math.rad(40))
+
+local function invalidateStyle()
+    styleVersion += 1
+end
+
+local function refreshStyle()
+    if style.Version == styleVersion then return end
+    style.Version = styleVersion
+    style.BoxOutline = ColorSequence.new(boxes.GradientRGB1, boxes.GradientRGB2)
+    style.BoxFill = ColorSequence.new(boxes.GradientFillRGB1, boxes.GradientFillRGB2)
+    style.Health = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, healthbar.GradientRGB1),
+        ColorSequenceKeypoint.new(0.5, healthbar.GradientRGB2),
+        ColorSequenceKeypoint.new(1, healthbar.GradientRGB3),
+    })
+end
+
+local function getTeamFolder(character, charactersFolder)
+    local parent = character and character.Parent
+    if charactersFolder and parent and parent.Parent == charactersFolder and TEAM_FOLDERS[parent.Name] then
+        return parent
+    end
+    return nil
+end
+
+local function create(class, properties)
+    local instance = Instance.new(class)
+    for property, value in pairs(properties) do
+        if property ~= "Parent" then instance[property] = value end
+    end
+    instance.Parent = properties.Parent
+    return instance
+end
+
+local function getESPGui()
+    if not espGui then
+        espGui = create("ScreenGui", {
+            Parent = CoreGui2, Name = "ObfHub_PlayerESP", ResetOnSpawn = false,
+        })
+    end
+    return espGui
+end
 
 function PlayerESP.new(player)
-    if player == lplayer then return nil end
-    if TrackedPlayers[player] then TrackedPlayers[player]:Destroy() end
-    local self = setmetatable({}, PlayerESP)
-    self.player    = player
-    self.visible   = false
-    self.elements  = {}
-    self.container = Utils:Create("ScreenGui", {
-        Parent = CoreGui2, Name = "ESP_" .. player.Name, ResetOnSpawn = false
-    })
-    self:CreateElements()
-    TrackedPlayers[player] = self
-    return self
+    return setmetatable({
+        player = player, visible = false, styleVersion = -1,
+        nextFriendCheck = 0, nextWeaponCheck = 0, lastFade = 0,
+    }, PlayerESP)
 end
 
 function PlayerESP:CreateElements()
+    local container = create("Frame", {
+        Parent = getESPGui(), BackgroundTransparency = 1, BorderSizePixel = 0,
+        ClipsDescendants = false, Visible = false,
+    })
+    self.container = container
+    local e = {}
+    self.elements = e
+
+    local function makeLabel(position, richText)
+        local label = create("TextLabel", {
+            Parent = container, Position = position, Size = UDim2.fromOffset(100, 20),
+            AnchorPoint = Vector2.new(0.5, 0.5), BackgroundTransparency = 1,
+            Font = Enum.Font.GothamMedium, TextSize = ESP.FontSize,
+            TextStrokeTransparency = 0.5, TextStrokeColor3 = BLACK,
+            RichText = richText, Visible = false, ZIndex = 3,
+        })
+        create("UIPadding", {Parent = label, PaddingLeft = UDim.new(0, 2), PaddingRight = UDim.new(0, 2)})
+        return label
+    end
+    e.Name = makeLabel(UDim2.new(0.5, 0, 0, -9), true)
+    e.Distance = makeLabel(UDim2.new(0.5, 0, 1, 7), true)
+    e.Weapon = makeLabel(UDim2.new(0.5, 0, 1, 8), true)
+    e.HealthText = makeLabel(UDim2.fromOffset(-20, 0), false)
+
+    e.Box = create("Frame", {
+        Parent = container, Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
+        BorderSizePixel = 0, Visible = false, ZIndex = 1,
+    })
+    e.BoxGradient = create("UIGradient", {Parent = e.Box, Enabled = false, Rotation = -45})
+    e.BoxOutline = create("UIStroke", {
+        Parent = e.Box, Enabled = false, Thickness = 1, Transparency = 0,
+        LineJoinMode = Enum.LineJoinMode.Miter, ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+    })
+    e.BoxOutlineGradient = create("UIGradient", {Parent = e.BoxOutline, Enabled = false, Rotation = -45})
+
+    e.BehindHealthbar = create("Frame", {
+        Parent = container, ZIndex = 1, Position = UDim2.fromOffset(-7, -1),
+        Size = UDim2.new(0, 4, 1, 2), BackgroundColor3 = BLACK, BorderSizePixel = 0, Visible = false,
+    })
+    create("UIStroke", {
+        Parent = e.BehindHealthbar, Thickness = 1, Color = BLACK,
+        LineJoinMode = Enum.LineJoinMode.Miter, ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+    })
+    e.Healthbar = create("Frame", {
+        Parent = container, ZIndex = 2, AnchorPoint = Vector2.new(0, 1),
+        Position = UDim2.new(0, -6, 1, 0), BackgroundColor3 = WHITE, BorderSizePixel = 0, Visible = false,
+    })
+    e.HealthbarGradient = create("UIGradient", {Parent = e.Healthbar, Rotation = -90})
+
+    e.Chams = create("Highlight", {
+        Parent = CoreGui2, FillTransparency = 1, OutlineTransparency = 0, Enabled = false,
+        DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
+    })
+
+    e.Corners = {}
+    for _, point in ipairs({Vector2.new(0, 0), Vector2.new(1, 0), Vector2.new(0, 1), Vector2.new(1, 1)}) do
+        local position = UDim2.fromScale(point.X, point.Y)
+        for _, size in ipairs({UDim2.new(0.2, 0, 0, 1), UDim2.new(0, 1, 0.2, 0)}) do
+            table.insert(e.Corners, create("Frame", {
+                Parent = container, Position = position, AnchorPoint = point, Size = size,
+                BackgroundColor3 = boxes.Corner.RGB, BorderSizePixel = 0, Visible = false, ZIndex = 2,
+            }))
+        end
+    end
+end
+
+function PlayerESP:ApplyStyle()
     local e = self.elements
-    local base = {
-        Size = UDim2.new(0,100,0,20), AnchorPoint = Vector2.new(0.5,0.5),
-        BackgroundTransparency = 1, Font = Enum.Font.GothamMedium,
-        TextSize = ESP.FontSize, TextStrokeTransparency = 0.5,
-        TextStrokeColor3 = Color3.fromRGB(0,0,0), Visible = false,
-    }
-    local function makeLabel(extra)
-        local t = {}; for k,v in base do t[k]=v end; for k,v in extra do t[k]=v end
-        local lbl = Utils:Create("TextLabel", t)
-        Utils:Create("UIPadding", {Parent=lbl, PaddingLeft=UDim.new(0,2), PaddingRight=UDim.new(0,2)})
-        return lbl
+    local bottomDistance = distances.Enabled and distances.Position == "Bottom"
+    e.Name.Visible = names.Enabled
+    e.Name.TextColor3 = names.RGB
+    e.Distance.Visible = bottomDistance
+    e.Distance.TextColor3 = distances.RGB
+    e.Weapon.Visible = weapons.Enabled
+    e.Weapon.TextColor3 = weapons.WeaponTextRGB
+    e.Weapon.Position = UDim2.new(0.5, 0, 1, bottomDistance and 18 or 8)
+    for _, label in ipairs({e.Name, e.Distance, e.Weapon, e.HealthText}) do
+        label.TextSize = ESP.FontSize
     end
 
-    e.Name       = makeLabel({Parent=self.container, Position=UDim2.new(0.5,0,0,-11), TextColor3=Color3.fromRGB(255,255,255), RichText=true})
-    e.Distance   = makeLabel({Parent=self.container, Position=UDim2.new(0.5,0,0,11),  TextColor3=Color3.fromRGB(255,255,255), RichText=true})
-    e.Weapon     = makeLabel({Parent=self.container, Position=UDim2.new(0.5,0,0,31),  TextColor3=ESP.Drawing.Weapons.WeaponTextRGB, RichText=true})
-    e.HealthText = makeLabel({Parent=self.container, Position=UDim2.new(0.5,0,0,31),  TextColor3=Color3.fromRGB(255,255,255)})
+    e.Box.Visible = boxes.Full.Enabled or boxes.Filled.Enabled
+    e.BoxOutline.Enabled = boxes.Full.Enabled
+    e.BoxOutline.Color = boxes.Full.RGB
+    e.BoxOutlineGradient.Enabled = boxes.Full.Enabled and boxes.Gradient
+    e.BoxOutlineGradient.Color = style.BoxOutline
+    e.BoxGradient.Enabled = boxes.Filled.Enabled and boxes.GradientFill
+    e.BoxGradient.Color = style.BoxFill
+    e.Box.BackgroundColor3 = boxes.GradientFill and WHITE or boxes.Filled.RGB
+    e.Box.BackgroundTransparency = boxes.Filled.Enabled and boxes.Filled.Transparency or 1
+    for _, corner in ipairs(e.Corners) do
+        corner.Visible = boxes.Corner.Enabled
+        corner.BackgroundColor3 = boxes.Corner.RGB
+    end
 
-    e.Box         = Utils:Create("Frame",      {Parent=self.container, BackgroundColor3=Color3.fromRGB(0,0,0), BackgroundTransparency=0.75, BorderSizePixel=0, Visible=false})
-    e.BoxGradient = Utils:Create("UIGradient", {Parent=e.Box, Enabled=ESP.Drawing.Boxes.GradientFill,
-        Color=ColorSequence.new{ColorSequenceKeypoint.new(0,ESP.Drawing.Boxes.GradientFillRGB1), ColorSequenceKeypoint.new(1,ESP.Drawing.Boxes.GradientFillRGB2)}})
-    e.BoxOutline  = Utils:Create("UIStroke",   {Parent=e.Box, Enabled=true, Thickness=1, Transparency=0,
-        Color=ESP.Drawing.Boxes.Full.RGB or Color3.fromRGB(255,255,255), LineJoinMode=Enum.LineJoinMode.Miter})
-    e.BoxOutlineGradient = Utils:Create("UIGradient", {Parent=e.BoxOutline, Enabled=ESP.Drawing.Boxes.Gradient,
-        Color=ColorSequence.new{ColorSequenceKeypoint.new(0,ESP.Drawing.Boxes.GradientRGB1), ColorSequenceKeypoint.new(1,ESP.Drawing.Boxes.GradientRGB2)}})
+    e.Healthbar.Visible = healthbar.Enabled
+    e.BehindHealthbar.Visible = healthbar.Enabled
+    e.HealthbarGradient.Enabled = healthbar.Gradient
+    e.HealthbarGradient.Color = style.Health
+    if not healthbar.Enabled then e.HealthText.Visible = false end
 
-    e.BehindHealthbar = Utils:Create("Frame", {Parent=self.container, ZIndex=1, BackgroundColor3=Color3.fromRGB(0,0,0), BackgroundTransparency=0, BorderSizePixel=0, Visible=false})
-    Utils:Create("UIStroke", {Parent=e.BehindHealthbar, Enabled=true, Thickness=1, Transparency=0, Color=Color3.fromRGB(0,0,0), LineJoinMode=Enum.LineJoinMode.Miter})
-    e.Healthbar = Utils:Create("Frame", {Parent=self.container, BackgroundColor3=Color3.fromRGB(255,255,255), BackgroundTransparency=0, BorderSizePixel=0, ZIndex=2, Visible=false})
-    e.HealthbarGradient = Utils:Create("UIGradient", {Parent=e.Healthbar, Enabled=ESP.Drawing.Healthbar.Gradient, Rotation=-90,
-        Color=ColorSequence.new{ColorSequenceKeypoint.new(0,ESP.Drawing.Healthbar.GradientRGB1), ColorSequenceKeypoint.new(0.5,ESP.Drawing.Healthbar.GradientRGB2), ColorSequenceKeypoint.new(1,ESP.Drawing.Healthbar.GradientRGB3)}})
-
-    e.Chams = Utils:Create("Highlight", {Parent=CoreGui2, FillTransparency=1, OutlineTransparency=0,
-        OutlineColor=ESP.Drawing.Chams.OutlineRGB, DepthMode=Enum.HighlightDepthMode.AlwaysOnTop, Enabled=false})
-
-    local cc = ESP.Drawing.Boxes.Corner.RGB
-    local function makeCorner() return Utils:Create("Frame", {Parent=self.container, BackgroundColor3=cc, BorderSizePixel=0, Visible=false}) end
-    e.LeftTop=makeCorner(); e.LeftSide=makeCorner(); e.RightTop=makeCorner(); e.RightSide=makeCorner()
-    e.BottomSide=makeCorner(); e.BottomDown=makeCorner(); e.BottomRightSide=makeCorner(); e.BottomRightDown=makeCorner()
+    e.Chams.Enabled = chams.Enabled
+    e.Chams.FillColor = chams.FillRGB
+    e.Chams.OutlineColor = chams.OutlineRGB
+    e.Chams.DepthMode = chams.VisibleCheck and Enum.HighlightDepthMode.Occluded or Enum.HighlightDepthMode.AlwaysOnTop
+    self.healthFactor = nil
+    self.lastChamsAlpha = nil
+    self.styleVersion = styleVersion
 end
 
 function PlayerESP:Check()
     local character = self.player.Character
-    local rootpart  = character and (
-        character:FindFirstChild("HumanoidRootPart") or
-        character:FindFirstChild("Torso") or
-        character:FindFirstChild("UpperTorso")
-    )
-    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-    if not character or not rootpart or not humanoid or humanoid.Health <= 0 then return false end
-    local sp, sv = camera:WorldToViewportPoint(rootpart.Position)
-    if not sv then return false end
-    local distance = (rootpart.Position - camera.CFrame.Position).Magnitude / 3.5714285714
-    if distance > ESP.MaxDistance then return false end
-    if ESP.TeamCheck and isSameTeam(lplayer, self.player) then return false end
-    return true, {
-        character    = character,
-        rootpart     = rootpart,
-        humanoid     = humanoid,
-        position     = Vector2.new(sp.X, sp.Y),
-        screenPos    = sp,
-        distance     = distance,
-        health       = humanoid.Health,
-        maxhealth    = humanoid.MaxHealth,
-        healthfactor = humanoid.Health / humanoid.MaxHealth,
-    }
-end
-
-function PlayerESP:GetWeaponData(character)
-    local tool = character:FindFirstChildOfClass("Tool")
-    return tool and tool.Name or "None"
-end
-
-function PlayerESP:BuildNameText(distance)
-    local distText = ESP.Drawing.Distances.Position == "Text" and string.format(" [%d]", math.floor(distance)) or ""
-    if self.player.Name == SPECIAL_NAME then
-        return string.format('(<font color="rgb(255, 0, 242)">ObfHub</font>) %s%s', self.player.Name, distText)
-    elseif ESP.Options.Friendcheck and lplayer:IsFriendsWith(self.player.UserId) then
-        local r,g,b = ESP.Options.FriendcheckRGB.R*255, ESP.Options.FriendcheckRGB.G*255, ESP.Options.FriendcheckRGB.B*255
-        return string.format('(<font color="rgb(%d, %d, %d)">F</font>) %s%s', r, g, b, self.player.Name, distText)
-    else
-        return string.format('(<font color="rgb(255, 0, 0)">E</font>) %s%s', self.player.Name, distText)
+    if self.character ~= character then
+        self.character = character
+        self.rootpart = nil
+        self.humanoid = nil
+        self.nextWeaponCheck = 0
     end
+    if not character then return nil end
+    if frame.localTeam and getTeamFolder(character, frame.charactersFolder) == frame.localTeam then return nil end
+
+    local root = self.rootpart
+    if not root or root.Parent ~= character or (self.rootIsFallback and frame.now >= self.nextRootRefresh) then
+        local primary = character:FindFirstChild("HumanoidRootPart")
+        root = primary or character:FindFirstChild("Torso") or character:FindFirstChild("UpperTorso")
+        self.rootpart = root
+        self.rootIsFallback = primary == nil
+        self.nextRootRefresh = frame.now + 0.2
+    end
+    local humanoid = self.humanoid
+    if not humanoid or humanoid.Parent ~= character then
+        humanoid = character:FindFirstChildOfClass("Humanoid")
+        self.humanoid = humanoid
+    end
+    if not root or not humanoid then return nil end
+    local health = humanoid.Health
+    if health <= 0 then return nil end
+
+    local position = root.Position
+    local distance = (position - frame.cameraPosition).Magnitude / 3.5714285714
+    if distance > ESP.MaxDistance then return nil end
+    local screen, onScreen = frame.camera:WorldToScreenPoint(position)
+    if not onScreen or screen.Z <= 0 then return nil end
+    return root, screen, distance, health, humanoid.MaxHealth
+end
+
+function PlayerESP:UpdateName(distance)
+    if ESP.Options.Friendcheck and self.player.Name ~= SPECIAL_NAME
+        and not self.friendCheckPending and frame.now >= self.nextFriendCheck then
+        self.friendCheckPending = true
+        self.nextFriendCheck = frame.now + 60
+        task.spawn(function()
+            local ok, isFriend = pcall(lplayer.IsFriendsWith, lplayer, self.player.UserId)
+            if TrackedPlayers[self.player] == self then
+                if ok then self.isFriend = isFriend end
+                self.friendCheckPending = false
+            end
+        end)
+    end
+
+    local friend = ESP.Options.Friendcheck and self.isFriend == true
+    local nameDistance = distances.Enabled and distances.Position == "Text" and math.floor(distance) or nil
+    if self.nameVersion == styleVersion and self.nameFriend == friend and self.nameDistance == nameDistance then return end
+    self.nameVersion, self.nameFriend, self.nameDistance = styleVersion, friend, nameDistance
+    local suffix = nameDistance and string.format(" [%d]", nameDistance) or ""
+    local playerName = self.player.Name
+    if playerName == SPECIAL_NAME then
+        self.elements.Name.Text = string.format('(<font color="rgb(255, 0, 242)">ObfHub</font>) %s%s', playerName, suffix)
+    elseif friend then
+        local c = ESP.Options.FriendcheckRGB
+        self.elements.Name.Text = string.format('(<font color="rgb(%d, %d, %d)">F</font>) %s%s', math.round(c.R * 255), math.round(c.G * 255), math.round(c.B * 255), playerName, suffix)
+    else
+        self.elements.Name.Text = string.format('(<font color="rgb(255, 0, 0)">E</font>) %s%s', playerName, suffix)
+    end
+end
+
+function PlayerESP:UpdateHealth(health, maxHealth)
+    local factor = maxHealth > 0 and math.clamp(health / maxHealth, 0, 1) or 0
+    if self.healthFactor == factor then return end
+    self.healthFactor = factor
+    local e = self.elements
+    e.Healthbar.Size = UDim2.new(0, 2, factor, 0)
+    local showText = healthbar.HealthText and health < maxHealth
+    e.HealthText.Visible = showText
+    if showText then
+        e.HealthText.Position = UDim2.new(0, -20, 1 - factor, 0)
+        e.HealthText.Text = tostring(math.floor(factor * 100))
+        e.HealthText.TextColor3 = healthbar.Lerp and HEALTH_COLORS[math.min(4, math.floor(factor * 4) + 1)] or healthbar.HealthTextRGB
+    end
+end
+
+function PlayerESP:UpdateFade(distance)
+    local fade = ESP.FadeOut.OnDistance and ESP.MaxDistance > 0
+        and (1 - math.max(0.1, 1 - distance / ESP.MaxDistance)) or 0
+    if self.lastFade == fade then return end
+    self.lastFade = fade
+    local e = self.elements
+    e.Name.TextTransparency = fade
+    e.Distance.TextTransparency = fade
+    e.Weapon.TextTransparency = fade
+    e.HealthText.TextTransparency = fade
+    e.BehindHealthbar.BackgroundTransparency = fade
+    e.Healthbar.BackgroundTransparency = fade
+    for _, corner in ipairs(e.Corners) do corner.BackgroundTransparency = fade end
 end
 
 function PlayerESP:HideAll()
-    for _, element in pairs(self.elements) do
-        if typeof(element) == "Instance" then
-            if element:IsA("GuiObject")  then element.Visible  = false
-            elseif element:IsA("Highlight") then element.Enabled = false end
-        end
-    end
+    if not self.visible then return end
     self.visible = false
+    self.container.Visible = false
+    self.elements.Chams.Enabled = false
 end
 
 function PlayerESP:Step()
-    if not ESP.Enabled then self:HideAll(); return end
-    local ok, data = self:Check()
-    if not ok then self:HideAll(); return end
-    self.visible = true
+    local root, screen, distance, health, maxHealth = self:Check()
+    if not root then self:HideAll(); return end
+    if not self.container then self:CreateElements() end
+    if self.styleVersion ~= styleVersion then self:ApplyStyle() end
     local e = self.elements
 
-    local HRP = data.rootpart
-    local Pos = camera:WorldToScreenPoint(HRP.Position)
-    local fovScale   = math.tan(math.rad(40)) / math.tan(math.rad(camera.FieldOfView / 2))
-    local scaleFactor = (HRP.Size.Y * camera.ViewportSize.Y) / (Pos.Z * 2)
-    local w, h = 3 * scaleFactor * fovScale, 4.5 * scaleFactor * fovScale
+    if not self.visible then
+        self.visible = true
+        self.container.Visible = true
+        e.Chams.Enabled = chams.Enabled
+    end
 
-    if ESP.FadeOut.OnDistance then
-        for _, element in pairs(e) do
-            if typeof(element) == "Instance"
-                and element ~= e.BoxGradient
-                and element ~= e.BoxOutlineGradient
-                and element ~= e.HealthbarGradient
-            then Utils:FadeOutOnDist(element, data.distance) end
+    local scale = root.Size.Y * frame.projectionScale / screen.Z
+    local width, height = math.max(1, math.round(3 * scale)), math.max(1, math.round(4.5 * scale))
+    local x, y = math.round(screen.X - width / 2), math.round(screen.Y - height / 2)
+    if self.x ~= x or self.y ~= y then
+        self.x, self.y = x, y
+        self.container.Position = UDim2.fromOffset(x, y)
+    end
+    if self.width ~= width or self.height ~= height then
+        self.width, self.height = width, height
+        self.container.Size = UDim2.fromOffset(width, height)
+    end
+
+    if chams.Enabled then
+        if self.highlightCharacter ~= self.character then
+            self.highlightCharacter = self.character
+            e.Chams.Adornee = self.character
+        end
+        if self.lastChamsAlpha ~= frame.chamsAlpha then
+            self.lastChamsAlpha = frame.chamsAlpha
+            e.Chams.FillTransparency = chams.Fill_Transparency * frame.chamsAlpha * 0.01
+            e.Chams.OutlineTransparency = chams.Outline_Transparency * frame.chamsAlpha * 0.01
+        end
+    end
+    if (boxes.Full.Enabled and boxes.Gradient) or (boxes.Filled.Enabled and boxes.GradientFill) then
+        if self.rotation ~= frame.rotation then
+            self.rotation = frame.rotation
+            e.BoxGradient.Rotation = frame.rotation
+            e.BoxOutlineGradient.Rotation = frame.rotation
         end
     end
 
-    -- Chams
-    if ESP.Drawing.Chams.Enabled then
-        e.Chams.Adornee      = data.character
-        e.Chams.Enabled      = true
-        e.Chams.FillColor    = ESP.Drawing.Chams.FillRGB
-        e.Chams.OutlineColor = ESP.Drawing.Chams.OutlineRGB
-        if ESP.Drawing.Chams.Thermal then
-            local breathe = math.atan(math.sin(tick() * 2)) * 2 / math.pi
-            e.Chams.FillTransparency    = ESP.Drawing.Chams.Fill_Transparency    * breathe * 0.01
-            e.Chams.OutlineTransparency = ESP.Drawing.Chams.Outline_Transparency * breathe * 0.01
-        else
-            e.Chams.FillTransparency    = ESP.Drawing.Chams.Fill_Transparency    * 0.01
-            e.Chams.OutlineTransparency = ESP.Drawing.Chams.Outline_Transparency * 0.01
+    if healthbar.Enabled then self:UpdateHealth(health, maxHealth) end
+    if names.Enabled then self:UpdateName(distance) end
+    if distances.Enabled and distances.Position == "Bottom" then
+        local rounded = math.floor(distance)
+        if self.distanceText ~= rounded then
+            self.distanceText = rounded
+            e.Distance.Text = string.format("%d meters", rounded)
         end
-        e.Chams.DepthMode = ESP.Drawing.Chams.VisibleCheck and Enum.HighlightDepthMode.Occluded or Enum.HighlightDepthMode.AlwaysOnTop
-    else
-        e.Chams.Enabled = false
     end
-
-    -- Corner boxes
-    if ESP.Drawing.Boxes.Corner.Enabled then
-        local cc = ESP.Drawing.Boxes.Corner.RGB; local T = 1
-        local cW, cH = w/5, h/5
-        local function setCorner(f,x,y,sw,sh,ax,ay)
-            f.Visible=true; f.BackgroundColor3=cc
-            f.Position=UDim2.new(0,x,0,y); f.Size=UDim2.new(0,sw,0,sh)
-            if ax then f.AnchorPoint=Vector2.new(ax,ay) end
+    if weapons.Enabled and frame.now >= self.nextWeaponCheck then
+        self.nextWeaponCheck = frame.now + 0.2
+        local tool = self.character:FindFirstChildOfClass("Tool")
+        local text = tool and tool.Name or "None"
+        if self.weaponText ~= text then
+            self.weaponText = text
+            e.Weapon.Text = text
         end
-        setCorner(e.LeftTop,         Pos.X-w/2,   Pos.Y-h/2, cW, T)
-        setCorner(e.LeftSide,        Pos.X-w/2,   Pos.Y-h/2, T,  cH)
-        setCorner(e.BottomSide,      Pos.X-w/2,   Pos.Y+h/2, T,  cH, 0,1)
-        setCorner(e.BottomDown,      Pos.X-w/2,   Pos.Y+h/2, cW, T,  0,1)
-        setCorner(e.RightTop,        Pos.X+w/2,   Pos.Y-h/2, cW, T,  1,0)
-        setCorner(e.RightSide,       Pos.X+w/2-T, Pos.Y-h/2, T,  cH)
-        setCorner(e.BottomRightSide, Pos.X+w/2,   Pos.Y+h/2, T,  cH, 1,1)
-        setCorner(e.BottomRightDown, Pos.X+w/2,   Pos.Y+h/2, cW, T,  1,1)
-    else
-        e.LeftTop.Visible=false; e.LeftSide.Visible=false; e.BottomSide.Visible=false; e.BottomDown.Visible=false
-        e.RightTop.Visible=false; e.RightSide.Visible=false; e.BottomRightSide.Visible=false; e.BottomRightDown.Visible=false
     end
-
-    -- Full box
-    e.Box.Visible  = true
-    e.Box.Position = UDim2.new(0, Pos.X-w/2, 0, Pos.Y-h/2)
-    e.Box.Size     = UDim2.new(0, w, 0, h)
-    e.BoxOutline.Enabled  = ESP.Drawing.Boxes.Full.Enabled
-    e.BoxOutlineGradient.Enabled = ESP.Drawing.Boxes.Full.Enabled and ESP.Drawing.Boxes.Gradient
-    e.BoxOutlineGradient.Color   = ColorSequence.new{ColorSequenceKeypoint.new(0,ESP.Drawing.Boxes.GradientRGB1), ColorSequenceKeypoint.new(1,ESP.Drawing.Boxes.GradientRGB2)}
-    if ESP.Drawing.Boxes.Filled.Enabled then
-        e.BoxGradient.Enabled = ESP.Drawing.Boxes.GradientFill
-        e.BoxGradient.Color   = ColorSequence.new{ColorSequenceKeypoint.new(0,ESP.Drawing.Boxes.GradientFillRGB1), ColorSequenceKeypoint.new(1,ESP.Drawing.Boxes.GradientFillRGB2)}
-        e.Box.BackgroundColor3       = ESP.Drawing.Boxes.GradientFill and Color3.fromRGB(255,255,255) or ESP.Drawing.Boxes.Filled.RGB
-        e.Box.BackgroundTransparency = ESP.Drawing.Boxes.Filled.Transparency
-    else
-        e.Box.BackgroundTransparency = 1; e.BoxGradient.Enabled = false
-    end
-    if ESP.Drawing.Boxes.Animate then
-        RotationAngle = RotationAngle + (tick()-Tick) * ESP.Drawing.Boxes.RotationSpeed * math.cos(math.pi/4*tick()-math.pi/2)
-        e.BoxGradient.Rotation = RotationAngle; e.BoxOutlineGradient.Rotation = RotationAngle
-    else
-        e.BoxGradient.Rotation = -45; e.BoxOutlineGradient.Rotation = -45
-    end
-    Tick = tick()
-
-    -- Healthbar
-    if ESP.Drawing.Healthbar.Enabled then
-        local hbW = 2; local hbX = Pos.X - w/2 - hbW - 4
-        e.Healthbar.Visible        = true
-        e.BehindHealthbar.Visible  = true
-        e.BehindHealthbar.Position = UDim2.new(0, hbX-1,  0, Pos.Y-h/2-1)
-        e.BehindHealthbar.Size     = UDim2.new(0, hbW+2,  0, h+2)
-        e.Healthbar.Position       = UDim2.new(0, hbX,    0, Pos.Y-h/2+h*(1-data.healthfactor))
-        e.Healthbar.Size           = UDim2.new(0, hbW,    0, h*data.healthfactor)
-        e.HealthbarGradient.Color  = ColorSequence.new{
-            ColorSequenceKeypoint.new(0,   ESP.Drawing.Healthbar.GradientRGB1),
-            ColorSequenceKeypoint.new(0.5, ESP.Drawing.Healthbar.GradientRGB2),
-            ColorSequenceKeypoint.new(1,   ESP.Drawing.Healthbar.GradientRGB3),
-        }
-        if ESP.Drawing.Healthbar.HealthText and data.health < data.maxhealth then
-            e.HealthText.Visible  = true
-            e.HealthText.Position = UDim2.new(0, hbX-14, 0, Pos.Y-h/2+h*(1-data.healthfactor))
-            e.HealthText.Text     = tostring(math.floor(data.healthfactor * 100))
-            e.HealthText.TextColor3 = ESP.Drawing.Healthbar.Lerp
-                and (data.healthfactor>=0.75 and Color3.fromRGB(0,255,0)
-                  or data.healthfactor>=0.5  and Color3.fromRGB(255,255,0)
-                  or data.healthfactor>=0.25 and Color3.fromRGB(255,170,0)
-                  or Color3.fromRGB(255,0,0))
-                or ESP.Drawing.Healthbar.HealthTextRGB
-        else e.HealthText.Visible = false end
-    else
-        e.Healthbar.Visible = false; e.BehindHealthbar.Visible = false; e.HealthText.Visible = false
-    end
-
-    -- Names
-    if ESP.Drawing.Names.Enabled then
-        e.Name.Visible    = true
-        e.Name.Text       = self:BuildNameText(data.distance)
-        e.Name.Position   = UDim2.new(0, Pos.X, 0, Pos.Y-h/2-9)
-        e.Name.TextColor3 = ESP.Drawing.Names.RGB
-    else e.Name.Visible = false end
-
-    -- Distance (bottom)
-    if ESP.Drawing.Distances.Enabled and ESP.Drawing.Distances.Position == "Bottom" then
-        e.Distance.Visible    = true
-        e.Distance.Position   = UDim2.new(0, Pos.X, 0, Pos.Y+h/2+7)
-        e.Distance.Text       = string.format("%d meters", math.floor(data.distance))
-        e.Distance.TextColor3 = ESP.Drawing.Distances.RGB
-    else e.Distance.Visible = false end
-
-    -- Weapon
-    if ESP.Drawing.Weapons.Enabled then
-        e.Weapon.Visible    = true
-        e.Weapon.Text       = self:GetWeaponData(data.character)
-        e.Weapon.TextColor3 = ESP.Drawing.Weapons.WeaponTextRGB
-        e.Weapon.Position   = UDim2.new(0, Pos.X, 0, Pos.Y+h/2+(ESP.Drawing.Distances.Position=="Bottom" and 18 or 8))
-    else e.Weapon.Visible = false end
+    self:UpdateFade(distance)
 end
 
 function PlayerESP:Destroy()
-    if self.elements and self.elements.Chams then self.elements.Chams:Destroy() end
+    if self.elements then self.elements.Chams:Destroy() end
     if self.container then self.container:Destroy() end
-    TrackedPlayers[self.player] = nil
 end
 
-local function TrackPlayer(player)
-    if player == lplayer then return end
-    if TrackedPlayers[player] then return end
-    PlayerESP.new(player)
-    player.AncestryChanged:Connect(function()
-        if not player.Parent and TrackedPlayers[player] then
-            TrackedPlayers[player]:Destroy()
-        end
-    end)
-end
-
-for _, p in ipairs(Players2:GetPlayers()) do TrackPlayer(p) end
-Players2.PlayerAdded:Connect(TrackPlayer)
-RunService2.RenderStepped:Connect(function()
-    if ESP.AutoStep then
-        for _, esp in pairs(TrackedPlayers) do esp:Step() end
+local function trackPlayer(player)
+    if player ~= lplayer and not TrackedPlayers[player] then
+        TrackedPlayers[player] = PlayerESP.new(player)
     end
+end
+
+local function untrackPlayer(player)
+    local esp = TrackedPlayers[player]
+    if esp then
+        TrackedPlayers[player] = nil
+        esp:Destroy()
+    end
+end
+
+local function setESPEnabled(enabled)
+    ESP.Enabled = enabled
+    if not enabled then
+        for _, esp in pairs(TrackedPlayers) do esp:HideAll() end
+    end
+end
+
+Library:Connection(Players2.PlayerAdded, trackPlayer)
+Library:Connection(Players2.PlayerRemoving, untrackPlayer)
+for _, player in ipairs(Players2:GetPlayers()) do trackPlayer(player) end
+
+Library:Connection(RunService2.RenderStepped, function(dt)
+    if not ESP.Enabled or not ESP.AutoStep then return end
+    local camera = Workspace2.CurrentCamera
+    if not camera then
+        for _, esp in pairs(TrackedPlayers) do esp:HideAll() end
+        return
+    end
+    refreshStyle()
+    frame.now = tick()
+    frame.camera = camera
+    frame.cameraPosition = camera.CFrame.Position
+    frame.projectionScale = camera.ViewportSize.Y * FOV_SCALE / (2 * math.tan(math.rad(camera.FieldOfView / 2)))
+    frame.charactersFolder = ESP.TeamCheck and Workspace2:FindFirstChild("Characters") or nil
+    frame.localTeam = getTeamFolder(lplayer.Character, frame.charactersFolder)
+    frame.chamsAlpha = chams.Thermal and math.max(0, math.atan(math.sin(frame.now * 2)) * 2 / math.pi) or 1
+    if boxes.Animate and ((boxes.Full.Enabled and boxes.Gradient) or (boxes.Filled.Enabled and boxes.GradientFill)) then
+        rotationAngle += dt * boxes.RotationSpeed * math.cos(math.pi / 4 * frame.now - math.pi / 2)
+    else
+        rotationAngle = -45
+    end
+    frame.rotation = rotationAngle
+    for _, esp in pairs(TrackedPlayers) do esp:Step() end
 end)
+
+local unloadLibrary = Library.Unload
+function Library:Unload()
+    for _, esp in pairs(TrackedPlayers) do esp:Destroy() end
+    table.clear(TrackedPlayers)
+    if espGui then espGui:Destroy(); espGui = nil end
+    return unloadLibrary(self)
+end
 
 -- ================================================================
 -- UI  (Visuals tab only)
@@ -439,41 +500,42 @@ local Section  = Tabs.Visuals:Section({ Name = "Players",     Side = "Left"  })
 local Preview  = Tabs.Visuals:Section({ Name = "ESP Preview", Side = "Right" })
 
 -- Toggles & sliders
-Section:Toggle({ Name = "Enable ESP",      Default = false,                          callback = function(v) ESP.Enabled = v end })
+Section:Toggle({ Name = "Enable ESP",      Default = false,                          Callback = setESPEnabled })
 Section:Slider({ Name = "Max Distance",    Flag = "ESP_MaxDist", Min = 0, Max = 800, Default = 200, Decimal = 1, Callback = function(v) ESP.MaxDistance = v end })
 Section:Toggle({ Name = "Team Check",      Default = false,                          callback = function(v) ESP.TeamCheck = v end })
 
-local boxesFillT = Section:Toggle({ Name = "Boxes Fill", Default = false, callback = function(v) ESP.Drawing.Boxes.Filled.Enabled = v end })
-boxesFillT:Colorpicker({ Name = "Fill 1", Flag = "BF1", Color = ESP.Drawing.Boxes.GradientFillRGB1, Callback = function(c) ESP.Drawing.Boxes.GradientFillRGB1 = c end })
-boxesFillT:Colorpicker({ Name = "Fill 2", Flag = "BF2", Color = ESP.Drawing.Boxes.GradientFillRGB2, Callback = function(c) ESP.Drawing.Boxes.GradientFillRGB2 = c end })
+local boxesFillT = Section:Toggle({ Name = "Boxes Fill", Default = false, callback = function(v) ESP.Drawing.Boxes.Filled.Enabled = v; invalidateStyle() end })
+boxesFillT:Colorpicker({ Name = "Fill 1", Flag = "BF1", Color = ESP.Drawing.Boxes.GradientFillRGB1, Callback = function(c) ESP.Drawing.Boxes.GradientFillRGB1 = c; invalidateStyle() end })
+boxesFillT:Colorpicker({ Name = "Fill 2", Flag = "BF2", Color = ESP.Drawing.Boxes.GradientFillRGB2, Callback = function(c) ESP.Drawing.Boxes.GradientFillRGB2 = c; invalidateStyle() end })
 
-Section:Toggle({ Name = "Boxes Animate",   Default = true,  callback = function(v) ESP.Drawing.Boxes.Animate = v end })
+Section:Toggle({ Name = "Boxes Animate",   Default = true,  callback = function(v) ESP.Drawing.Boxes.Animate = v; invalidateStyle() end })
 Section:Dropdown({ Name = "Box Type", Flag = "BoxType", Options = {"Full","Corners","Disabled"}, Default = "Corners",
     Callback = function(o)
         if o == "Full"     then ESP.Drawing.Boxes.Full.Enabled=true;  ESP.Drawing.Boxes.Corner.Enabled=false
         elseif o=="Corners"    then ESP.Drawing.Boxes.Full.Enabled=false; ESP.Drawing.Boxes.Corner.Enabled=true
         elseif o=="Disabled"   then ESP.Drawing.Boxes.Full.Enabled=false; ESP.Drawing.Boxes.Corner.Enabled=false end
+        invalidateStyle()
     end
 })
 
-Section:Toggle({ Name = "Show Names",      Default = true,  callback = function(v) ESP.Drawing.Names.Enabled = v end })
+Section:Toggle({ Name = "Show Names",      Default = true,  callback = function(v) ESP.Drawing.Names.Enabled = v; invalidateStyle() end })
 
-local weapT = Section:Toggle({ Name = "Show Weapons", Default = true, callback = function(v) ESP.Drawing.Weapons.Enabled = v end })
-weapT:Colorpicker({ Name = "Weapon Color", Flag = "WeapC", Color = ESP.Drawing.Weapons.WeaponTextRGB, Callback = function(c) ESP.Drawing.Weapons.WeaponTextRGB = c end })
+local weapT = Section:Toggle({ Name = "Show Weapons", Default = true, callback = function(v) ESP.Drawing.Weapons.Enabled = v; invalidateStyle() end })
+weapT:Colorpicker({ Name = "Weapon Color", Flag = "WeapC", Color = ESP.Drawing.Weapons.WeaponTextRGB, Callback = function(c) ESP.Drawing.Weapons.WeaponTextRGB = c; invalidateStyle() end })
 
-Section:Toggle({ Name = "Distance",        Default = true,  callback = function(v) ESP.Drawing.Distances.Enabled = v end })
+Section:Toggle({ Name = "Distance",        Default = true,  callback = function(v) ESP.Drawing.Distances.Enabled = v; invalidateStyle() end })
 
-local healthT = Section:Toggle({ Name = "Healthbar", Default = true, callback = function(v) ESP.Drawing.Healthbar.Enabled = v end })
-Section:Toggle({ Name = "Healthbar Text",  Default = true,  callback = function(v) ESP.Drawing.Healthbar.HealthText = v end })
-healthT:Colorpicker({ Name = "HP G1", Flag = "G1", Color = ESP.Drawing.Healthbar.GradientRGB1, Callback = function(c) ESP.Drawing.Healthbar.GradientRGB1 = c end })
-healthT:Colorpicker({ Name = "HP G2", Flag = "G2", Color = ESP.Drawing.Healthbar.GradientRGB2, Callback = function(c) ESP.Drawing.Healthbar.GradientRGB2 = c end })
-healthT:Colorpicker({ Name = "HP G3", Flag = "G3", Color = ESP.Drawing.Healthbar.GradientRGB3, Callback = function(c) ESP.Drawing.Healthbar.GradientRGB3 = c end })
+local healthT = Section:Toggle({ Name = "Healthbar", Default = true, callback = function(v) ESP.Drawing.Healthbar.Enabled = v; invalidateStyle() end })
+Section:Toggle({ Name = "Healthbar Text",  Default = true,  callback = function(v) ESP.Drawing.Healthbar.HealthText = v; invalidateStyle() end })
+healthT:Colorpicker({ Name = "HP G1", Flag = "G1", Color = ESP.Drawing.Healthbar.GradientRGB1, Callback = function(c) ESP.Drawing.Healthbar.GradientRGB1 = c; invalidateStyle() end })
+healthT:Colorpicker({ Name = "HP G2", Flag = "G2", Color = ESP.Drawing.Healthbar.GradientRGB2, Callback = function(c) ESP.Drawing.Healthbar.GradientRGB2 = c; invalidateStyle() end })
+healthT:Colorpicker({ Name = "HP G3", Flag = "G3", Color = ESP.Drawing.Healthbar.GradientRGB3, Callback = function(c) ESP.Drawing.Healthbar.GradientRGB3 = c; invalidateStyle() end })
 
-local chamsT = Section:Toggle({ Name = "Chams", Default = true, callback = function(v) ESP.Drawing.Chams.Enabled = v end })
-Section:Toggle({ Name = "Thermal Effect",  Default = true,  callback = function(v) ESP.Drawing.Chams.Thermal = v end })
-Section:Toggle({ Name = "Visible Check",   Default = false, callback = function(v) ESP.Drawing.Chams.VisibleCheck = v end })
-chamsT:Colorpicker({ Name = "Outline", Flag = "ChamsO", Color = ESP.Drawing.Chams.OutlineRGB, Callback = function(c) ESP.Drawing.Chams.OutlineRGB = c end })
-chamsT:Colorpicker({ Name = "Fill",    Flag = "ChamsF", Color = ESP.Drawing.Chams.FillRGB,    Callback = function(c) ESP.Drawing.Chams.FillRGB    = c end })
+local chamsT = Section:Toggle({ Name = "Chams", Default = true, callback = function(v) ESP.Drawing.Chams.Enabled = v; invalidateStyle() end })
+Section:Toggle({ Name = "Thermal Effect",  Default = true,  callback = function(v) ESP.Drawing.Chams.Thermal = v; invalidateStyle() end })
+Section:Toggle({ Name = "Visible Check",   Default = false, callback = function(v) ESP.Drawing.Chams.VisibleCheck = v; invalidateStyle() end })
+chamsT:Colorpicker({ Name = "Outline", Flag = "ChamsO", Color = ESP.Drawing.Chams.OutlineRGB, Callback = function(c) ESP.Drawing.Chams.OutlineRGB = c; invalidateStyle() end })
+chamsT:Colorpicker({ Name = "Fill",    Flag = "ChamsF", Color = ESP.Drawing.Chams.FillRGB,    Callback = function(c) ESP.Drawing.Chams.FillRGB    = c; invalidateStyle() end })
 
 -- ESP preview widget (right side)
 Library:ESPPreview(Preview, ESP)
