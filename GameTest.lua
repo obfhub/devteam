@@ -11,6 +11,8 @@ local Workspace2  = cloneref(game:GetService("Workspace"))
 local RunService2 = cloneref(game:GetService("RunService"))
 local Players2    = cloneref(game:GetService("Players"))
 local CoreGui2    = gethui()
+local InputService2 = cloneref(game:GetService("UserInputService"))
+local GuiService2 = cloneref(game:GetService("GuiService"))
 
 -- ================================================================
 -- ESP CONFIG
@@ -41,7 +43,7 @@ local ESP = {
         Names     = { Enabled = true,  RGB = Color3.fromRGB(255, 255, 255) },
         Distances = { Enabled = true,  Position = "Text", RGB = Color3.fromRGB(255, 255, 255) },
         Weapons   = { Enabled = true,  WeaponTextRGB = Color3.fromRGB(0, 207, 255) },
-        Inventory = { Enabled = true, RGB = Color3.fromRGB(221, 223, 222) },
+        Inventory = { Enabled = true, Target = "Mouse" },
         Healthbar = {
             Enabled      = true,
             HealthText   = true,
@@ -80,6 +82,10 @@ local names = drawing.Names
 local distances = drawing.Distances
 local weapons = drawing.Weapons
 local inventory = drawing.Inventory
+local lootConfig = {
+    Enabled = false, MaxDistance = 150, ShowDistance = true,
+    Categories = {Weapons = true, Ammo = true, Gear = true, Attachments = true, Medical = true, Throwables = true, Other = true},
+}
 local lplayer = Players2.LocalPlayer
 local TrackedCharacters = {}
 local PlayerESP = {}
@@ -91,6 +97,9 @@ local liveRemovedConnection
 local SPECIAL_NAME = "ObfHub"
 local WHITE = Color3.fromRGB(255, 255, 255)
 local BLACK = Color3.fromRGB(0, 0, 0)
+local BOT_CHAMS = Color3.fromRGB(255, 255, 0)
+local LEVEL_COLORS = { [1] = "rgb(0, 255, 0)", [2] = "rgb(255, 255, 0)", [3] = "rgb(255, 0, 0)" }
+local inventoryPanel = {Rows = {}, NextRefresh = 0}
 local HEALTH_COLORS = {
     Color3.fromRGB(255, 0, 0), Color3.fromRGB(255, 170, 0),
     Color3.fromRGB(255, 255, 0), Color3.fromRGB(0, 255, 0),
@@ -181,7 +190,8 @@ local function getInventory(character)
     local function collect(container)
         for _, child in ipairs(container:GetChildren()) do
             if child:IsA("Folder") then
-                if #child:GetChildren() == 0 then add(child.Name) else collect(child) end
+                if string.sub(child.Name, 1, 5) == "Gear_" or #child:GetChildren() == 0 then add(child.Name) end
+                collect(child)
             elseif child:IsA("StringValue") or child:IsA("ObjectValue") then
                 add(itemName(child.Value) or child.Name)
             else
@@ -191,7 +201,82 @@ local function getInventory(character)
     end
     if combatGear then collect(combatGear) end
     table.sort(items)
-    return table.concat(items, "\n")
+    return items
+end
+
+local LOOT_GROUPS = {
+    Weapons = {"HK416", "AKM", "BerylM762", "SCARL", "M16A4", "SKS", "Mini14", "SLR", "VSS", "Kar98k", "M24", "UMP45", "Vector", "MicroUZI", "Tommy", "M249", "S1897", "S686", "S12K", "DBS", "P92", "P18C", "R1895", "Pan", "Machete", "Crowbar", "Sickle", "Crossbow", "FlareGun", "AWM", "Mk14", "Groza", "AUG"},
+    Ammo = {"Ammo_556", "Ammo_762", "Ammo_9mm", "Ammo_45", "Ammo_12g", "Ammo_300", "Ammo_57", "Ammo_50", "Bolt_Crossbow", "FlareRound"},
+    Gear = {"Helmet1", "Helmet2", "Helmet3", "Vest1", "Vest2", "Vest3", "Backpack1", "Backpack2", "Backpack3", "Ghillie"},
+    Medical = {"Bandage", "FirstAid", "MedKit", "EnergyDrink", "Painkiller", "Adrenaline"},
+    Throwables = {"Frag", "Smoke", "Stun", "Molotov"},
+    Attachments = {"RedDot", "Holo", "Canted", "Scope2x", "Scope3x", "Scope4x", "Scope6x", "Scope8x", "Scope15x", "Comp_AR", "FlashHider_AR", "Suppressor_AR", "Comp_SMG", "FlashHider_SMG", "Suppressor_SMG", "Comp_SR", "FlashHider_SR", "Suppressor_SR", "MuzzleBrake", "Choke", "Duckbill", "VerticalGrip", "AngledGrip", "HalfGrip", "ThumbGrip", "LightGrip", "TiltedGrip", "Laser", "TacticalStock", "HeavyStock", "CheekPad", "BulletLoops", "ExtMag_AR", "QuickMag_AR", "ExtQuickMag_AR", "ExtMag_SMG", "QuickMag_SMG", "ExtQuickMag_SMG", "ExtMag_SR", "QuickMag_SR", "ExtQuickMag_SR"},
+    Other = {"GasCan"},
+}
+local LOOT_CATEGORY = {}
+for category, items in pairs(LOOT_GROUPS) do
+    for _, name in ipairs(items) do LOOT_CATEGORY[name] = category end
+end
+local LOOT_NAMES = {
+    BerylM762 = "Beryl M762", SCARL = "SCAR-L", Mini14 = "Mini 14", MicroUZI = "Micro UZI", Tommy = "Tommy Gun",
+    Ammo_556 = "5.56mm Ammo", Ammo_762 = "7.62mm Ammo", Ammo_9mm = "9mm Ammo", Ammo_45 = ".45 ACP Ammo",
+    Ammo_12g = "12 Gauge Ammo", Ammo_300 = ".300 Magnum Ammo", Ammo_57 = "5.7mm Ammo", Ammo_50 = ".50 Cal Ammo",
+    Bolt_Crossbow = "Crossbow Bolt", FlareRound = "Flare Round", FlareGun = "Flare Gun",
+    FirstAid = "First Aid Kit", MedKit = "Med Kit", EnergyDrink = "Energy Drink", Adrenaline = "Adrenaline Syringe",
+    RedDot = "Red Dot", Holo = "Holographic Sight", Canted = "Canted Sight", Ghillie = "Ghillie Suit",
+    Frag = "Frag Grenade", Smoke = "Smoke Grenade", Stun = "Stun Grenade", Molotov = "Molotov Cocktail", GasCan = "Gas Can",
+}
+local ATTACHMENT_NAMES = {
+    Comp = "Compensator", FlashHider = "Flash Hider", Suppressor = "Suppressor",
+    ExtMag = "Extended Magazine", QuickMag = "Quickdraw Magazine", ExtQuickMag = "Extended Quickdraw Magazine",
+}
+local function lootCategory(name)
+    if LOOT_CATEGORY[name] then return LOOT_CATEGORY[name] end
+    if name:sub(1, 5) == "Gear_" then return "Gear" end
+    if name:sub(1, 5) == "Ammo_" then return "Ammo" end
+    return "Other"
+end
+
+local function friendlyItemName(name)
+    if LOOT_NAMES[name] then return LOOT_NAMES[name] end
+    local scope = name:match("^Scope(%d+x)$")
+    if scope then return scope .. " Scope" end
+    local attachment, weaponClass = name:match("^(.-)_([A-Z]+)$")
+    if attachment and ATTACHMENT_NAMES[attachment] then
+        return weaponClass .. " " .. ATTACHMENT_NAMES[attachment]
+    end
+    local ammo = name:match("^Ammo_(.+)$")
+    if ammo then return ammo .. " Ammo" end
+    if LOOT_CATEGORY[name] == "Weapons" then return name end
+    return name:gsub("_", " "):gsub("(%l)(%u)", "%1 %2")
+end
+
+local function escapeRichText(text)
+    return text:gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;")
+end
+
+local function formatInventoryItem(name)
+    local gear = name:match("^Gear_(.+)$")
+    local base, level
+    if gear then
+        base, level = gear:match("^(.-)(%d+)$")
+        base = base or gear
+    else
+        local possibleBase, possibleLevel = name:match("^(.-)([123])$")
+        local category = possibleBase and possibleBase:lower():gsub("[%s_]", "")
+        if category == "vest" or category == "helmet" or category == "backpack" then
+            base, level = possibleBase, possibleLevel
+        else
+            return escapeRichText(friendlyItemName(name))
+        end
+    end
+    base = base:gsub("_", " "):gsub("(%l)(%u)", "%1 %2"):gsub("%s+$", "")
+    if not level then return escapeRichText(base) end
+    local color = LEVEL_COLORS[tonumber(level)]
+    if color then
+        return string.format('%s <font color="%s">%s</font>', escapeRichText(base), color, level)
+    end
+    return escapeRichText(base) .. " " .. level
 end
 
 local function create(class, properties)
@@ -201,6 +286,260 @@ local function create(class, properties)
     end
     instance.Parent = properties.Parent
     return instance
+end
+
+local INVENTORY_HEADER = 24
+local INVENTORY_TARGET = 22
+local INVENTORY_ROW = 19
+local INVENTORY_MAX_ROWS = 8
+local THEME_ACCENT = Color3.fromRGB(255, 0, 242)
+local THEME_TEXT = Color3.fromRGB(221, 223, 222)
+
+local function createInventoryPanel()
+    local gui = create("ScreenGui", {
+        Parent = CoreGui2, Name = "ObfHub_InventoryView", IgnoreGuiInset = true,
+        ResetOnSpawn = false, ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+        DisplayOrder = 999998, Enabled = inventory.Enabled,
+    })
+    local holder = create("Frame", {
+        Parent = gui, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -12, 0.5, 0),
+        Size = UDim2.fromOffset(220, INVENTORY_HEADER + INVENTORY_TARGET + INVENTORY_ROW + 10),
+        BorderSizePixel = 0, BackgroundColor3 = BLACK,
+    })
+    Library:Themify(holder, "window_outline", "BackgroundColor3")
+    local inline = create("Frame", {
+        Parent = holder, Position = UDim2.fromOffset(1, 1), Size = UDim2.new(1, -2, 1, -2),
+        BorderSizePixel = 0, BackgroundColor3 = Color3.fromRGB(25, 27, 27),
+    })
+    Library:Themify(inline, "inline", "BackgroundColor3")
+    local background = create("Frame", {
+        Parent = inline, Position = UDim2.fromOffset(1, 1), Size = UDim2.new(1, -2, 1, -2),
+        BorderSizePixel = 0, BackgroundColor3 = Color3.fromRGB(17, 19, 19), ClipsDescendants = true,
+    })
+    Library:Themify(background, "background", "BackgroundColor3")
+    local accent = create("Frame", {
+        Parent = background, Size = UDim2.new(0, 2, 1, 0), BorderSizePixel = 0,
+        BackgroundColor3 = THEME_ACCENT, ZIndex = 5,
+    })
+    Library:Themify(accent, "accent", "BackgroundColor3")
+    local header = create("Frame", {
+        Parent = background, Size = UDim2.new(1, 0, 0, INVENTORY_HEADER), Active = true,
+        BackgroundColor3 = Color3.fromRGB(20, 23, 22), BorderSizePixel = 0, ZIndex = 6,
+    })
+    Library:Themify(header, "visible_backgrounds", "BackgroundColor3")
+    local title = create("TextLabel", {
+        Parent = header, Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
+        Font = Enum.Font.Code, TextSize = 12, TextColor3 = THEME_TEXT, Text = "INVENTORY", ZIndex = 7,
+    })
+    Library:Themify(title, "text_color", "TextColor3")
+    local separator = create("Frame", {
+        Parent = background, Position = UDim2.fromOffset(3, INVENTORY_HEADER),
+        Size = UDim2.new(1, -6, 0, 1), BackgroundColor3 = THEME_ACCENT,
+        BackgroundTransparency = 0.65, BorderSizePixel = 0, ZIndex = 6,
+    })
+    Library:Themify(separator, "accent", "BackgroundColor3")
+    local targetLabel = create("TextLabel", {
+        Parent = background, Position = UDim2.fromOffset(9, INVENTORY_HEADER + 1),
+        Size = UDim2.new(1, -18, 0, INVENTORY_TARGET), BackgroundTransparency = 1,
+        Font = Enum.Font.Code, TextSize = 12, TextColor3 = THEME_TEXT, Text = "No target",
+        TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 6,
+    })
+    Library:Themify(targetLabel, "text_color", "TextColor3")
+    local scroll = create("ScrollingFrame", {
+        Parent = background, Position = UDim2.fromOffset(0, INVENTORY_HEADER + INVENTORY_TARGET + 3),
+        Size = UDim2.new(1, 0, 0, INVENTORY_ROW + 2), CanvasSize = UDim2.fromOffset(0, INVENTORY_ROW + 2),
+        ScrollBarThickness = 2, ScrollBarImageColor3 = THEME_ACCENT,
+        BackgroundTransparency = 1, BorderSizePixel = 0, ClipsDescendants = true, ZIndex = 6,
+    })
+    Library:Themify(scroll, "accent", "ScrollBarImageColor3")
+    inventoryPanel.Gui, inventoryPanel.Holder, inventoryPanel.TargetLabel, inventoryPanel.Scroll = gui, holder, targetLabel, scroll
+
+    local dragInput, dragStart, startPosition
+    Library:Connection(header.InputBegan, function(input)
+        if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
+        dragInput, dragStart, startPosition = input, input.Position, holder.AbsolutePosition
+        holder.AnchorPoint = Vector2.new(0, 0)
+        holder.Position = UDim2.fromOffset(startPosition.X, startPosition.Y)
+    end)
+    Library:Connection(InputService2.InputChanged, function(input)
+        if not dragInput then return end
+        if dragInput.UserInputType == Enum.UserInputType.Touch then
+            if input ~= dragInput then return end
+        elseif input.UserInputType ~= Enum.UserInputType.MouseMovement then return end
+        local camera = Workspace2.CurrentCamera
+        if not camera then return end
+        local viewport = camera.ViewportSize
+        local x = startPosition.X + input.Position.X - dragStart.X
+        local y = startPosition.Y + input.Position.Y - dragStart.Y
+        holder.Position = UDim2.fromOffset(
+            math.clamp(x, 0, math.max(0, viewport.X - holder.AbsoluteSize.X)),
+            math.clamp(y, 0, math.max(0, viewport.Y - holder.AbsoluteSize.Y))
+        )
+    end)
+    Library:Connection(InputService2.InputEnded, function(input)
+        if input == dragInput or input.UserInputType == Enum.UserInputType.MouseButton1 then dragInput = nil end
+    end)
+end
+
+local function setInventoryEnabled(enabled)
+    inventory.Enabled = enabled
+    if inventoryPanel.Gui then inventoryPanel.Gui.Enabled = enabled end
+    inventoryPanel.Target = nil
+    inventoryPanel.Signature = nil
+    inventoryPanel.NextRefresh = 0
+end
+
+local function updateInventoryPanel(target, now)
+    local panel = inventoryPanel
+    if not inventory.Enabled or not panel.Gui then return end
+    local targetName = target and (target.player and target.player.Name or "[BOT] " .. target.character.Name) or "No target"
+    if panel.Target ~= target or panel.TargetLabel.Text ~= targetName then
+        panel.Target = target
+        panel.TargetLabel.Text = targetName
+        panel.NextRefresh = 0
+        panel.Signature = nil
+        panel.Scroll.CanvasPosition = Vector2.new(0, 0)
+    end
+    if now < panel.NextRefresh then return end
+    panel.NextRefresh = now + 0.3
+    local items = target and getInventory(target.character) or {}
+    local signature = table.concat(items, "\0")
+    if panel.Signature == signature then return end
+    panel.Signature = signature
+    local count = math.max(1, #items)
+    for index = 1, count do
+        local row = panel.Rows[index]
+        if not row then
+            row = create("TextLabel", {
+                Parent = panel.Scroll, Size = UDim2.new(1, -18, 0, INVENTORY_ROW),
+                Position = UDim2.fromOffset(9, (index - 1) * INVENTORY_ROW), BackgroundTransparency = 1,
+                Font = Enum.Font.Code, TextSize = 12, TextColor3 = panel.TargetLabel.TextColor3,
+                TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+                RichText = true, ZIndex = 7,
+            })
+            Library:Themify(row, "text_color", "TextColor3")
+            panel.Rows[index] = row
+        end
+        row.Text = items[index] and formatInventoryItem(items[index]) or (target and "Empty inventory" or "-")
+        row.Visible = true
+    end
+    for index = count + 1, #panel.Rows do panel.Rows[index].Visible = false end
+    local height = math.min(count, INVENTORY_MAX_ROWS) * INVENTORY_ROW + 2
+    panel.Scroll.Size = UDim2.new(1, 0, 0, height)
+    panel.Scroll.CanvasSize = UDim2.fromOffset(0, count * INVENTORY_ROW + 2)
+    panel.Holder.Size = UDim2.fromOffset(220, INVENTORY_HEADER + INVENTORY_TARGET + height + 8)
+end
+
+local function inventoryAimPoint(camera)
+    local center = inventory.Target == "Center" or InputService2.MouseBehavior == Enum.MouseBehavior.LockCenter
+        or (InputService2.TouchEnabled and not InputService2.KeyboardEnabled)
+    local point = center and camera.ViewportSize * 0.5 or InputService2:GetMouseLocation()
+    local inset = GuiService2:GetGuiInset()
+    return point - inset
+end
+
+-- Loot labels are updated independently at 30 Hz and allocated only for visible models.
+local lootFolder, lootAddedConnection, lootRemovedConnection, lootGui
+local trackedLoot = {}
+local lootElapsed = 0
+local LOOT_HELPERS = {LootGlow = true, LootHighlight = true}
+
+local function getLootGui()
+    if not lootGui then
+        lootGui = create("ScreenGui", {
+            Parent = CoreGui2, Name = "ObfHub_GameTestLoot", ResetOnSpawn = false,
+            IgnoreGuiInset = false, Enabled = lootConfig.Enabled,
+        })
+    end
+    return lootGui
+end
+
+local function trackLoot(model)
+    if model:IsA("Model") and not LOOT_HELPERS[model.Name] and not trackedLoot[model] then
+        trackedLoot[model] = {Model = model, NextRootCheck = 0}
+    end
+end
+
+local function untrackLoot(model)
+    local entry = trackedLoot[model]
+    if entry and entry.Label then entry.Label:Destroy() end
+    trackedLoot[model] = nil
+end
+
+local function bindLoot(folder)
+    if lootFolder == folder then return end
+    if lootAddedConnection then lootAddedConnection:Disconnect(); lootAddedConnection = nil end
+    if lootRemovedConnection then lootRemovedConnection:Disconnect(); lootRemovedConnection = nil end
+    for _, entry in pairs(trackedLoot) do if entry.Label then entry.Label:Destroy() end end
+    table.clear(trackedLoot)
+    lootFolder = folder
+    if folder then
+        lootAddedConnection = folder.ChildAdded:Connect(trackLoot)
+        lootRemovedConnection = folder.ChildRemoved:Connect(untrackLoot)
+        for _, model in ipairs(folder:GetChildren()) do trackLoot(model) end
+    end
+end
+
+local function hideLoot(entry)
+    if entry.Visible then
+        entry.Visible = false
+        entry.Label.Visible = false
+    end
+end
+
+local function updateLoot(entry, camera, cameraPosition, now)
+    local model = entry.Model
+    if model.Parent ~= lootFolder then hideLoot(entry); return end
+    if entry.Name ~= model.Name then
+        entry.Name = model.Name
+        entry.Category = lootCategory(entry.Name)
+        entry.DisplayName = formatInventoryItem(entry.Name)
+        entry.Text = nil
+    end
+    if LOOT_HELPERS[entry.Name] or not lootConfig.Categories[entry.Category] then hideLoot(entry); return end
+    local root = entry.Root
+    if (not root or not root:IsDescendantOf(model)) and now >= entry.NextRootCheck then
+        root = model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart", true)
+        entry.Root = root
+        entry.NextRootCheck = now + 0.25
+    end
+    if not root or not root:IsDescendantOf(model) then hideLoot(entry); return end
+    local distance = (root.Position - cameraPosition).Magnitude / 3.5714285714
+    if distance > lootConfig.MaxDistance then hideLoot(entry); return end
+    local screen, visible = camera:WorldToScreenPoint(root.Position + Vector3.new(0, root.Size.Y * 0.5 + 0.35, 0))
+    if not visible or screen.Z <= 0 then hideLoot(entry); return end
+    if not entry.Label then
+        entry.Label = create("TextLabel", {
+            Parent = getLootGui(), Size = UDim2.fromOffset(180, 18), AnchorPoint = Vector2.new(0.5, 1),
+            BackgroundTransparency = 1, Font = Enum.Font.GothamMedium, TextSize = 11,
+            TextColor3 = WHITE, TextStrokeColor3 = BLACK, TextStrokeTransparency = 0.35,
+            TextTruncate = Enum.TextTruncate.AtEnd, RichText = true, Visible = false,
+        })
+    end
+    local x, y = math.round(screen.X), math.round(screen.Y)
+    if entry.X ~= x or entry.Y ~= y then
+        entry.X, entry.Y = x, y
+        entry.Label.Position = UDim2.fromOffset(x, y)
+    end
+    local text = entry.DisplayName
+    if lootConfig.ShowDistance then text ..= string.format(" [%dm]", math.floor(distance)) end
+    if entry.Text ~= text then
+        entry.Text = text
+        entry.Label.Text = text
+    end
+    if not entry.Visible then
+        entry.Visible = true
+        entry.Label.Visible = true
+    end
+end
+
+local function setLootEnabled(enabled)
+    lootConfig.Enabled = enabled
+    lootElapsed = 1 / 30
+    if lootGui then lootGui.Enabled = enabled end
+    if not enabled then
+        for _, entry in pairs(trackedLoot) do hideLoot(entry) end
+    end
 end
 
 local function getESPGui()
@@ -216,7 +555,7 @@ function PlayerESP.new(character, player)
     return setmetatable({
         character = character, player = player, visible = false, styleVersion = -1,
         nextOwnerCheck = 0, nextFriendCheck = 0, nextWeaponCheck = 0,
-        nextInventoryCheck = 0, nextHumanoidCheck = 0, lastFade = 0,
+        nextHumanoidCheck = 0, lastFade = 0,
     }, PlayerESP)
 end
 
@@ -244,13 +583,7 @@ function PlayerESP:CreateElements()
     e.Distance = makeLabel(UDim2.new(0.5, 0, 1, 7), true)
     e.Weapon = makeLabel(UDim2.new(0.5, 0, 1, 8), true)
     e.HealthText = makeLabel(UDim2.fromOffset(-20, 0), false)
-    e.Inventory = create("TextLabel", {
-        Parent = container, Position = UDim2.new(1, 6, 0, 0), Size = UDim2.fromOffset(0, 0),
-        AutomaticSize = Enum.AutomaticSize.XY, BackgroundTransparency = 1,
-        Font = Enum.Font.GothamMedium, TextSize = ESP.FontSize, TextColor3 = inventory.RGB,
-        TextStrokeTransparency = 0.5, TextStrokeColor3 = BLACK, TextXAlignment = Enum.TextXAlignment.Left,
-        TextYAlignment = Enum.TextYAlignment.Top, Text = "", Visible = false, ZIndex = 3,
-    })
+
 
     e.Box = create("Frame", {
         Parent = container, Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
@@ -304,9 +637,7 @@ function PlayerESP:ApplyStyle()
     e.Weapon.Visible = weapons.Enabled
     e.Weapon.TextColor3 = weapons.WeaponTextRGB
     e.Weapon.Position = UDim2.new(0.5, 0, 1, bottomDistance and 18 or 8)
-    e.Inventory.Visible = inventory.Enabled and self.inventoryText ~= nil and self.inventoryText ~= ""
-    e.Inventory.TextColor3 = inventory.RGB
-    for _, label in ipairs({e.Name, e.Distance, e.Weapon, e.HealthText, e.Inventory}) do
+    for _, label in ipairs({e.Name, e.Distance, e.Weapon, e.HealthText}) do
         label.TextSize = ESP.FontSize
     end
 
@@ -331,8 +662,8 @@ function PlayerESP:ApplyStyle()
     if not healthbar.Enabled then e.HealthText.Visible = false end
 
     e.Chams.Enabled = chams.Enabled
-    e.Chams.FillColor = chams.FillRGB
-    e.Chams.OutlineColor = chams.OutlineRGB
+    e.Chams.FillColor = self.player and chams.FillRGB or BOT_CHAMS
+    e.Chams.OutlineColor = self.player and chams.OutlineRGB or BOT_CHAMS
     e.Chams.DepthMode = chams.VisibleCheck and Enum.HighlightDepthMode.Occluded or Enum.HighlightDepthMode.AlwaysOnTop
     self.healthFactor = nil
     self.healthAvailable = nil
@@ -352,6 +683,7 @@ function PlayerESP:Check()
             self.friendCheckPending = false
             self.nextFriendCheck = 0
             self.nameVersion = nil
+            self.styleVersion = -1
         end
     end
     if self.player == lplayer then return nil end
@@ -441,7 +773,6 @@ function PlayerESP:UpdateFade(distance)
     e.Name.TextTransparency = fade
     e.Distance.TextTransparency = fade
     e.Weapon.TextTransparency = fade
-    e.Inventory.TextTransparency = fade
     e.HealthText.TextTransparency = fade
     e.BehindHealthbar.BackgroundTransparency = fade
     e.Healthbar.BackgroundTransparency = fade
@@ -455,8 +786,7 @@ function PlayerESP:HideAll()
     self.elements.Chams.Enabled = false
 end
 
-function PlayerESP:Step()
-    local root, screen, distance, health, maxHealth = self:Check()
+function PlayerESP:Step(root, screen, distance, health, maxHealth)
     if not root then self:HideAll(); return end
     if not self.container then self:CreateElements() end
     if self.styleVersion ~= styleVersion then self:ApplyStyle() end
@@ -518,19 +848,10 @@ function PlayerESP:Step()
     end
     if weapons.Enabled and frame.now >= self.nextWeaponCheck then
         self.nextWeaponCheck = frame.now + 0.2
-        local text = getEquipped(self.character)
+        local text = friendlyItemName(getEquipped(self.character))
         if self.weaponText ~= text then
             self.weaponText = text
             e.Weapon.Text = text
-        end
-    end
-    if inventory.Enabled and frame.now >= self.nextInventoryCheck then
-        self.nextInventoryCheck = frame.now + 0.35
-        local text = getInventory(self.character)
-        if self.inventoryText ~= text then
-            self.inventoryText = text
-            e.Inventory.Text = text
-            e.Inventory.Visible = text ~= ""
         end
     end
     self:UpdateFade(distance)
@@ -580,20 +901,25 @@ end
 
 Library:Connection(Workspace2.ChildAdded, function(child)
     if child.Name == "Live" then bindLive(child) end
+    if child.Name == "Loot" then bindLoot(child) end
 end)
 Library:Connection(Workspace2.ChildRemoved, function(child)
     if child == liveFolder then bindLive(Workspace2:FindFirstChild("Live")) end
+    if child == lootFolder then bindLoot(Workspace2:FindFirstChild("Loot")) end
 end)
 bindLive(Workspace2:FindFirstChild("Live"))
+bindLoot(Workspace2:FindFirstChild("Loot"))
+createInventoryPanel()
 
 Library:Connection(RunService2.RenderStepped, function(dt)
-    if not ESP.Enabled or not ESP.AutoStep then return end
+    if not ESP.AutoStep or (not ESP.Enabled and not inventory.Enabled) then return end
     local camera = Workspace2.CurrentCamera
     if not camera then
         for _, esp in pairs(TrackedCharacters) do esp:HideAll() end
+        updateInventoryPanel(nil, tick())
         return
     end
-    refreshStyle()
+    if ESP.Enabled then refreshStyle() end
     frame.now = tick()
     frame.camera = camera
     frame.cameraPosition = camera.CFrame.Position
@@ -606,13 +932,45 @@ Library:Connection(RunService2.RenderStepped, function(dt)
         rotationAngle = -45
     end
     frame.rotation = rotationAngle
-    for _, esp in pairs(TrackedCharacters) do esp:Step() end
+    local aim = inventory.Enabled and inventoryAimPoint(camera) or nil
+    local closest, closestDistance = nil, math.huge
+    for _, esp in pairs(TrackedCharacters) do
+        local root, screen, distance, health, maxHealth = esp:Check()
+        if ESP.Enabled then esp:Step(root, screen, distance, health, maxHealth) end
+        if aim and screen then
+            local dx, dy = screen.X - aim.X, screen.Y - aim.Y
+            local distanceSquared = dx * dx + dy * dy
+            if distanceSquared < closestDistance then
+                closest, closestDistance = esp, distanceSquared
+            end
+        end
+    end
+    updateInventoryPanel(closest, frame.now)
+end)
+
+Library:Connection(RunService2.RenderStepped, function(dt)
+    if not lootConfig.Enabled then return end
+    lootElapsed += dt
+    if lootElapsed < 1 / 30 then return end
+    lootElapsed = lootElapsed % (1 / 30)
+    local camera = Workspace2.CurrentCamera
+    if not camera then
+        if lootGui then lootGui.Enabled = false end
+        return
+    end
+    if lootGui and not lootGui.Enabled then lootGui.Enabled = true end
+    local cameraPosition = camera.CFrame.Position
+    local now = tick()
+    for _, entry in pairs(trackedLoot) do updateLoot(entry, camera, cameraPosition, now) end
 end)
 
 local unloadLibrary = Library.Unload
 function Library:Unload()
     bindLive(nil)
+    bindLoot(nil)
+    if lootGui then lootGui:Destroy(); lootGui = nil end
     if espGui then espGui:Destroy(); espGui = nil end
+    if inventoryPanel.Gui then inventoryPanel.Gui:Destroy(); table.clear(inventoryPanel) end
     return unloadLibrary(self)
 end
 
@@ -623,6 +981,7 @@ local Window = Library:Window({ Prefix = "Obf", Suffix = "Hub" })
 
 local Tabs = {
     Visuals = Window:Tab({ Name = "Visuals", Icon = "cog" }),
+    Loot = Window:Tab({ Name = "Loot", Icon = "package" }),
 }
 
 local Section  = Tabs.Visuals:Section({ Name = "Players",     Side = "Left"  })
@@ -653,7 +1012,9 @@ local weapT = Section:Toggle({ Name = "Show Weapons", Default = true, callback =
 weapT:Colorpicker({ Name = "Weapon Color", Flag = "WeapC", Color = ESP.Drawing.Weapons.WeaponTextRGB, Callback = function(c) ESP.Drawing.Weapons.WeaponTextRGB = c; invalidateStyle() end })
 
 Section:Toggle({ Name = "Distance",        Default = true,  callback = function(v) ESP.Drawing.Distances.Enabled = v; invalidateStyle() end })
-Section:Toggle({ Name = "Show Inventory", Flag = "GameTest_Inventory", Default = true, Callback = function(v) inventory.Enabled = v; invalidateStyle() end })
+Section:Toggle({ Name = "Show Inventory", Flag = "GameTest_Inventory", Default = true, Callback = setInventoryEnabled })
+Section:Dropdown({ Name = "Inventory Target", Flag = "GameTest_InventoryTarget", Options = {"Mouse", "Center"}, Default = "Mouse",
+    Callback = function(value) inventory.Target = value end })
 
 local healthT = Section:Toggle({ Name = "Healthbar", Default = true, callback = function(v) ESP.Drawing.Healthbar.Enabled = v; invalidateStyle() end })
 Section:Toggle({ Name = "Healthbar Text",  Default = true,  callback = function(v) ESP.Drawing.Healthbar.HealthText = v; invalidateStyle() end })
@@ -669,6 +1030,19 @@ chamsT:Colorpicker({ Name = "Fill",    Flag = "ChamsF", Color = ESP.Drawing.Cham
 
 -- ESP preview widget (right side)
 Library:ESPPreview(Preview, ESP)
+
+-- Loot ESP controls
+local LootSection = Tabs.Loot:Section({ Name = "Loot ESP", Side = "Left" })
+local LootFilters = Tabs.Loot:Section({ Name = "Categories", Side = "Right" })
+LootSection:Toggle({ Name = "Enable Loot ESP", Flag = "GameTest_LootEnabled", Default = false, Callback = setLootEnabled })
+LootSection:Slider({ Name = "Loot Distance", Flag = "GameTest_LootDistance", Min = 0, Max = 800, Default = lootConfig.MaxDistance, Decimal = 1,
+    Callback = function(value) lootConfig.MaxDistance = value end })
+LootSection:Toggle({ Name = "Show Loot Distance", Flag = "GameTest_LootShowDistance", Default = true, Callback = function(value) lootConfig.ShowDistance = value end })
+for _, category in ipairs({"Weapons", "Ammo", "Gear", "Attachments", "Medical", "Throwables", "Other"}) do
+    local name = category
+    LootFilters:Toggle({ Name = name, Flag = "GameTest_Loot_" .. name, Default = true,
+        Callback = function(value) lootConfig.Categories[name] = value end })
+end
 
 -- Config saving
 Library:Configs(Window)
