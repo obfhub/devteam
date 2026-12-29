@@ -101,6 +101,7 @@ local BLACK = Color3.fromRGB(0, 0, 0)
 local BOT_CHAMS = Color3.fromRGB(255, 255, 0)
 local LEVEL_COLORS = { [1] = "rgb(0, 255, 0)", [2] = "rgb(255, 255, 0)", [3] = "rgb(255, 0, 0)" }
 local inventoryPanel = {Rows = {}, NextRefresh = 0}
+local getInventoryItemArtwork
 local HEALTH_COLORS = {
     Color3.fromRGB(255, 0, 0), Color3.fromRGB(255, 170, 0),
     Color3.fromRGB(255, 255, 0), Color3.fromRGB(0, 255, 0),
@@ -412,7 +413,7 @@ end
 
 local INVENTORY_HEADER = 24
 local INVENTORY_TARGET = 22
-local INVENTORY_ROW = 19
+local INVENTORY_ROW = 25
 local INVENTORY_MAX_ROWS = 8
 local THEME_ACCENT = Color3.fromRGB(255, 0, 242)
 local THEME_TEXT = Color3.fromRGB(221, 223, 222)
@@ -541,26 +542,54 @@ local function updateInventoryPanel(target, now)
     panel.NextRefresh = now + 0.3
     local items = target and getInventory(target.character) or {}
     local signature = table.concat(items, "\0")
-    if panel.Signature == signature then return end
+    local contentsChanged = panel.Signature ~= signature
     panel.Signature = signature
     local count = math.max(1, #items)
     for index = 1, count do
         local row = panel.Rows[index]
         if not row then
-            row = create("TextLabel", {
-                Parent = panel.Scroll, Size = UDim2.new(1, -18, 0, INVENTORY_ROW),
-                Position = UDim2.fromOffset(9, (index - 1) * INVENTORY_ROW), BackgroundTransparency = 1,
+            local holder = create("Frame", {
+                Parent = panel.Scroll, Size = UDim2.new(1, 0, 0, INVENTORY_ROW),
+                Position = UDim2.fromOffset(0, (index - 1) * INVENTORY_ROW), BackgroundTransparency = 1, ZIndex = 7,
+            })
+            local text = create("TextLabel", {
+                Parent = holder, BackgroundTransparency = 1,
                 Font = Enum.Font.Code, TextSize = 12, TextColor3 = panel.TargetLabel.TextColor3,
                 TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
                 RichText = true, ZIndex = 7,
             })
-            Library:Themify(row, "text_color", "TextColor3")
+            Library:Themify(text, "text_color", "TextColor3")
+            local icon = create("ImageLabel", {
+                Parent = holder, Position = UDim2.new(0, 8, 0.5, 0), AnchorPoint = Vector2.new(0, 0.5),
+                Size = UDim2.fromOffset(25, 21), BackgroundTransparency = 1, ScaleType = Enum.ScaleType.Fit,
+                Visible = false, ZIndex = 7,
+            })
+            row = {Holder = holder, Text = text, Icon = icon}
             panel.Rows[index] = row
         end
-        row.Text = items[index] and formatInventoryItem(items[index]) or (target and "Empty inventory" or "-")
-        row.Visible = true
+        local item = items[index]
+        local artwork = item and getInventoryItemArtwork(item)
+        local hasArtwork = artwork ~= nil
+        if row.Artwork ~= artwork then
+            row.Artwork = artwork
+            if artwork then
+                row.Icon.Image = artwork.Image
+                row.Icon.ImageRectOffset = artwork.Offset
+                row.Icon.ImageRectSize = artwork.Size
+            end
+            row.Icon.Visible = hasArtwork
+        end
+        if contentsChanged or row.HasArtwork ~= hasArtwork then
+            row.HasArtwork = hasArtwork
+            local inset = hasArtwork and 39 or 9
+            row.Text.Position = UDim2.fromOffset(inset, 0)
+            row.Text.Size = UDim2.new(1, -inset - 8, 1, 0)
+            row.Text.Text = item and formatInventoryItem(item) or (target and "Empty inventory" or "-")
+            row.Holder.Visible = true
+        end
     end
-    for index = count + 1, #panel.Rows do panel.Rows[index].Visible = false end
+    if not contentsChanged then return end
+    for index = count + 1, #panel.Rows do panel.Rows[index].Holder.Visible = false end
     local height = math.min(count, INVENTORY_MAX_ROWS) * INVENTORY_ROW + 2
     panel.Scroll.Size = UDim2.new(1, 0, 0, height)
     panel.Scroll.CanvasSize = UDim2.fromOffset(0, count * INVENTORY_ROW + 2)
@@ -982,6 +1011,14 @@ local function queueLootArtwork(itemId)
         table.clear(lootArtworkQueue)
         lootArtworkWorkerRunning = false
     end)
+end
+
+getInventoryItemArtwork = function(name)
+    local id = lootIconNames[lootIconKey(name)] or name
+    local artwork = lootArtwork[id]
+    if artwork == nil then queueLootArtwork(id) end
+    if type(artwork) == "table" then return artwork end
+    return nil
 end
 
 local function updateLootImage(entry)
