@@ -83,7 +83,7 @@ local distances = drawing.Distances
 local weapons = drawing.Weapons
 local inventory = drawing.Inventory
 local lootConfig = {
-    Enabled = false, MaxDistance = 150, ShowDistance = true, ShowIcons = true,
+    Enabled = false, MaxDistance = 150, ShowDistance = true, ShowIcons = true, ReduceOverlap = true,
     Categories = {Weapons = true, Ammo = true, Gear = true, Attachments = true, Medical = true, Throwables = true, Other = true},
 }
 local lplayer = Players2.LocalPlayer
@@ -570,16 +570,31 @@ local function inventoryAimPoint(camera)
     return point - inset
 end
 
--- Loot labels are updated independently at 30 Hz and allocated only for visible models.
-local lootFolder, lootAddedConnection, lootRemovedConnection, lootGui
+-- Cull and sort loot periodically. Project the remaining markers each rendered frame.
+local lootFolder, lootAddedConnection, lootRemovedConnection, lootGui, lastLootCamera
 local trackedLoot = {}
-local lootElapsed = 0
+local nearbyLoot = {}
+local lootScreenCells = {}
+local nextLootRefresh = 0
+local lootTrackOrder = 0
+local LOOT_REFRESH_INTERVAL = 0.1
+local STUDS_PER_METER = 3.5714285714
+local LOOT_CELL_SIZE = 24
+local LOOT_CARD_HEIGHT = 24
+local LOOT_CARD_PADDING = 6
+local LOOT_ICON_WIDTH = 18
+local LOOT_ICON_SLOT = 26
+local LOOT_DISTANCE_WIDTH = 42
+local LOOT_NAME_LIMIT = 135
+local LOOT_FONT = Enum.Font.GothamMedium
+local LOOT_TEXT_SIZE = 12
+local lootTextService = game:GetService("TextService")
 local LOOT_HELPERS = {LootGlow = true, LootHighlight = true}
 local MAX_LOOT_PREVIEWS = 24
 local MAX_NEW_LOOT_PREVIEWS = 4
-local LOOT_ICON_SIZE = UDim2.fromOffset(28, 28)
-local LOOT_ICON_POSITION = UDim2.new(0.5, 0, 0, 0)
-local LOOT_ICON_ANCHOR = Vector2.new(0.5, 1)
+local LOOT_ICON_SIZE = UDim2.fromOffset(LOOT_ICON_WIDTH, LOOT_ICON_WIDTH)
+local LOOT_ICON_POSITION = UDim2.new(0, 5, 0.5, 0)
+local LOOT_ICON_ANCHOR = Vector2.new(0, 0.5)
 local PREVIEW_FOV = 35
 local PREVIEW_VIEW = Vector3.new(1, 0.75, 1).Unit
 local PREVIEW_LIGHT = Vector3.new(-1, -1, -1)
@@ -591,7 +606,6 @@ local lootArtwork = {}
 local lootArtworkQueue = {}
 local lootArtworkWorkerRunning = false
 local lootArtworkStopped = false
-local lootIconRevision = 0
 local lootIconNames = {}
 local ambiguousLootIconNames = {}
 
@@ -691,7 +705,7 @@ end
 
 local function queueLootArtwork(itemId)
     if lootArtworkStopped or lootArtwork[itemId] ~= nil then return end
-    lootArtwork[itemId] = false
+    lootArtwork[itemId] = true
     table.insert(lootArtworkQueue, itemId)
     if lootArtworkWorkerRunning then return end
     lootArtworkWorkerRunning = true
@@ -703,10 +717,7 @@ local function queueLootArtwork(itemId)
             local artwork = renderInventoryLootArtwork(id)
             if not lootArtworkStopped then
                 artwork = artwork or renderLootSprite(id)
-                if artwork then
-                    lootArtwork[id] = artwork
-                    lootIconRevision += 1
-                end
+                lootArtwork[id] = artwork or false
             end
             if index % 4 == 0 then task.wait() end
             index += 1
@@ -722,13 +733,9 @@ local function updateLootImage(entry)
         if icon and icon.Visible then icon.Visible = false end
         return false
     end
-    if entry.IconRevision ~= lootIconRevision then
-        entry.Artwork = lootArtwork[entry.ItemId]
-        entry.IconRevision = lootIconRevision
-    end
-    local artwork = entry.Artwork
-    if not artwork then
-        queueLootArtwork(entry.ItemId)
+    local artwork = lootArtwork[entry.ItemId]
+    if type(artwork) ~= "table" then
+        if artwork == nil then queueLootArtwork(entry.ItemId) end
         if icon and icon.Visible then icon.Visible = false end
         return false
     end
@@ -799,9 +806,6 @@ local function createLootPreview(entry)
 end
 
 local function refreshLootPreviews(now)
-    table.sort(previewCandidates, function(left, right)
-        return left.PreviewDistance < right.PreviewDistance
-    end)
     previewPass += 1
     local count = math.min(#previewCandidates, MAX_LOOT_PREVIEWS)
     for index = 1, count do
@@ -836,7 +840,9 @@ end
 
 local function trackLoot(model)
     if model:IsA("Model") and not LOOT_HELPERS[model.Name] and not trackedLoot[model] then
-        trackedLoot[model] = {Model = model, NextRootCheck = 0}
+        lootTrackOrder += 1
+        trackedLoot[model] = {Model = model, NextRootCheck = 0, Order = lootTrackOrder}
+        nextLootRefresh = 0
     end
 end
 
@@ -846,6 +852,7 @@ local function untrackLoot(model)
     destroyLootPreview(entry)
     if entry.Label then entry.Label:Destroy() end
     trackedLoot[model] = nil
+    nextLootRefresh = 0
 end
 
 local function bindLoot(folder)
@@ -854,6 +861,8 @@ local function bindLoot(folder)
     if lootRemovedConnection then lootRemovedConnection:Disconnect(); lootRemovedConnection = nil end
     for model in pairs(trackedLoot) do untrackLoot(model) end
     lootFolder = folder
+    table.clear(nearbyLoot)
+    nextLootRefresh = 0
     if folder then
         lootAddedConnection = folder.ChildAdded:Connect(trackLoot)
         lootRemovedConnection = folder.ChildRemoved:Connect(untrackLoot)
@@ -869,51 +878,124 @@ local function hideLoot(entry)
     end
 end
 
-local function updateLoot(entry, camera, cameraPosition, now)
-    local model = entry.Model
-    if model.Parent ~= lootFolder then hideLoot(entry); return end
-    if entry.Name ~= model.Name then
-        entry.Name = model.Name
-        entry.ItemId = getLootItemId(model)
-        entry.Category = lootCategory(entry.Name)
-        entry.DisplayName = formatInventoryItem(entry.Name)
-        entry.Text = nil
-        entry.IconRevision = nil
+local function refreshLootEntries(cameraPosition, now)
+    table.clear(nearbyLoot)
+    local range = lootConfig.MaxDistance * STUDS_PER_METER
+    local rangeSquared = range * range
+    for model, entry in pairs(trackedLoot) do
+        if model.Parent ~= lootFolder then hideLoot(entry); continue end
+        if entry.Name ~= model.Name then
+            entry.Name = model.Name
+            entry.ItemId = getLootItemId(model)
+            entry.Category = lootCategory(entry.Name)
+            entry.DisplayName = formatInventoryItem(entry.Name)
+            entry.NameWidth = nil
+        end
+        if LOOT_HELPERS[entry.Name] or not lootConfig.Categories[entry.Category] then hideLoot(entry); continue end
+        local root = entry.Root
+        if (not root or not root:IsDescendantOf(model)) and now >= entry.NextRootCheck then
+            root = model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart", true)
+            entry.Root = root
+            entry.NextRootCheck = now + 0.25
+        end
+        if not root or not root:IsDescendantOf(model) then hideLoot(entry); continue end
+        local delta = root.Position - cameraPosition
+        local distanceSquared = delta:Dot(delta)
+        if distanceSquared > rangeSquared then hideLoot(entry); continue end
+
+        if not entry.NameWidth then
+            local plainName = entry.DisplayName:gsub("<[^>]*>", "")
+            local bounds = lootTextService:GetTextSize(plainName, LOOT_TEXT_SIZE, LOOT_FONT, Vector2.new(1000, LOOT_CARD_HEIGHT))
+            entry.NameWidth = math.clamp(math.ceil(bounds.X) + 1, 1, LOOT_NAME_LIMIT)
+        end
+        entry.DistanceSquared = distanceSquared
+        entry.Distance = lootConfig.ShowDistance and math.floor(math.sqrt(distanceSquared) / STUDS_PER_METER) or nil
+        entry.HeightOffset = Vector3.new(0, root.Size.Y * 0.5 + 0.15, 0)
+        entry.TextInset = lootConfig.ShowIcons and LOOT_ICON_SLOT or LOOT_CARD_PADDING
+        entry.CardWidth = entry.TextInset + entry.NameWidth + (entry.Distance and LOOT_DISTANCE_WIDTH or LOOT_CARD_PADDING)
+        table.insert(nearbyLoot, entry)
     end
-    if LOOT_HELPERS[entry.Name] or not lootConfig.Categories[entry.Category] then hideLoot(entry); return end
+    table.sort(nearbyLoot, function(left, right)
+        if left.DistanceSquared == right.DistanceSquared then return left.Order < right.Order end
+        return left.DistanceSquared < right.DistanceSquared
+    end)
+end
+
+local function reserveLootLabel(x, y, width, stride)
+    local half = width * 0.5 + 1
+    local left = math.floor((x - half) / LOOT_CELL_SIZE)
+    local right = math.floor((x + half) / LOOT_CELL_SIZE)
+    local top = math.floor((y - LOOT_CARD_HEIGHT - 1) / LOOT_CELL_SIZE)
+    local bottom = math.floor((y + 1) / LOOT_CELL_SIZE)
+    for row = top, bottom do
+        for column = left, right do
+            if lootScreenCells[row * stride + column] then return false end
+        end
+    end
+    for row = top, bottom do
+        for column = left, right do lootScreenCells[row * stride + column] = true end
+    end
+    return true
+end
+
+local function createLootLabel(entry)
+    local label = create("Frame", {
+        Parent = getLootGui(), AnchorPoint = Vector2.new(0.5, 1),
+        BorderSizePixel = 0, BackgroundColor3 = Color3.fromRGB(20, 23, 27),
+        BackgroundTransparency = 0.12, Visible = false,
+    })
+    create("UICorner", {Parent = label, CornerRadius = UDim.new(0, 5)})
+    create("UIStroke", {
+        Parent = label, Color = Color3.fromRGB(92, 102, 114), Transparency = 0.57, Thickness = 1,
+    })
+    entry.Label = label
+    entry.NameLabel = create("TextLabel", {
+        Parent = label, BackgroundTransparency = 1,
+        Font = LOOT_FONT, TextSize = LOOT_TEXT_SIZE, TextColor3 = Color3.fromRGB(242, 244, 247),
+        Text = "", TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, RichText = true,
+    })
+    entry.DistanceLabel = create("TextLabel", {
+        Parent = label, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -LOOT_CARD_PADDING, 0, 0),
+        Size = UDim2.fromOffset(LOOT_DISTANCE_WIDTH - 8, LOOT_CARD_HEIGHT), BackgroundTransparency = 1,
+        Font = LOOT_FONT, TextSize = 10, TextColor3 = Color3.fromRGB(158, 168, 179), Text = "",
+        TextXAlignment = Enum.TextXAlignment.Right, Visible = false,
+    })
+end
+
+local function drawLoot(entry, camera, stride, now)
     local root = entry.Root
-    if (not root or not root:IsDescendantOf(model)) and now >= entry.NextRootCheck then
-        root = model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart", true)
-        entry.Root = root
-        entry.NextRootCheck = now + 0.25
-    end
-    if not root or not root:IsDescendantOf(model) then hideLoot(entry); return end
-    local distance = (root.Position - cameraPosition).Magnitude / 3.5714285714
-    if distance > lootConfig.MaxDistance then hideLoot(entry); return end
-    local screen, visible = camera:WorldToScreenPoint(root.Position + Vector3.new(0, root.Size.Y * 0.5 + 0.35, 0))
-    if not visible or screen.Z <= 0 then hideLoot(entry); return end
-    if not entry.Label then
-        entry.Label = create("TextLabel", {
-            Parent = getLootGui(), Size = UDim2.fromOffset(180, 18), AnchorPoint = Vector2.new(0.5, 1),
-            BackgroundTransparency = 1, Font = Enum.Font.GothamMedium, TextSize = 11,
-            TextColor3 = WHITE, TextStrokeColor3 = BLACK, TextStrokeTransparency = 0.35,
-            TextTruncate = Enum.TextTruncate.AtEnd, RichText = true, Visible = false,
-        })
-    end
+    if not root.Parent then hideLoot(entry); return end
+    local screen, onScreen = camera:WorldToScreenPoint(root.Position + entry.HeightOffset)
+    if not onScreen or screen.Z <= 0 then hideLoot(entry); return end
     local x, y = math.round(screen.X), math.round(screen.Y)
+    if stride and not reserveLootLabel(x, y, entry.CardWidth, stride) then hideLoot(entry); return end
+    if not entry.Label then createLootLabel(entry) end
+
     if entry.X ~= x or entry.Y ~= y then
         entry.X, entry.Y = x, y
         entry.Label.Position = UDim2.fromOffset(x, y)
     end
-    local text = entry.DisplayName
-    if lootConfig.ShowDistance then text ..= string.format(" [%dm]", math.floor(distance)) end
-    if entry.Text ~= text then
-        entry.Text = text
-        entry.Label.Text = text
+    if entry.RenderedWidth ~= entry.CardWidth then
+        entry.RenderedWidth = entry.CardWidth
+        entry.Label.Size = UDim2.fromOffset(entry.CardWidth, LOOT_CARD_HEIGHT)
     end
-    local hasArtwork = updateLootImage(entry)
-    if lootConfig.ShowIcons and not hasArtwork and now >= (entry.NextPreviewTry or 0) then
-        entry.PreviewDistance = distance
+    if entry.RenderedInset ~= entry.TextInset or entry.RenderedNameWidth ~= entry.NameWidth then
+        entry.RenderedInset, entry.RenderedNameWidth = entry.TextInset, entry.NameWidth
+        entry.NameLabel.Position = UDim2.fromOffset(entry.TextInset, 0)
+        entry.NameLabel.Size = UDim2.fromOffset(entry.NameWidth, LOOT_CARD_HEIGHT)
+    end
+    if entry.RenderedName ~= entry.DisplayName then
+        entry.RenderedName = entry.DisplayName
+        entry.NameLabel.Text = entry.DisplayName
+    end
+    if entry.RenderedDistance ~= entry.Distance then
+        entry.RenderedDistance = entry.Distance
+        entry.DistanceLabel.Visible = entry.Distance ~= nil
+        if entry.Distance then entry.DistanceLabel.Text = string.format("%d m", entry.Distance) end
+    end
+
+    updateLootImage(entry)
+    if lootConfig.ShowIcons and lootArtwork[entry.ItemId] == false and now >= (entry.NextPreviewTry or 0) then
         table.insert(previewCandidates, entry)
     end
     if not entry.Visible then
@@ -924,7 +1006,7 @@ end
 
 local function setLootEnabled(enabled)
     lootConfig.Enabled = enabled
-    lootElapsed = 1 / 30
+    nextLootRefresh = 0
     if lootGui then lootGui.Enabled = enabled end
     if not enabled then
         for _, entry in pairs(trackedLoot) do hideLoot(entry) end
@@ -1353,21 +1435,28 @@ Library:Connection(RunService2.RenderStepped, function(dt)
     updateInventoryPanel(closest, frame.now)
 end)
 
-Library:Connection(RunService2.RenderStepped, function(dt)
+Library:Connection(RunService2.RenderStepped, function()
     if not lootConfig.Enabled then return end
-    lootElapsed += dt
-    if lootElapsed < 1 / 30 then return end
-    lootElapsed = lootElapsed % (1 / 30)
     local camera = Workspace2.CurrentCamera
     if not camera then
-        if lootGui then lootGui.Enabled = false end
+        lastLootCamera = nil
+        if lootGui and lootGui.Enabled then lootGui.Enabled = false end
         return
     end
     if lootGui and not lootGui.Enabled then lootGui.Enabled = true end
-    local cameraPosition = camera.CFrame.Position
     local now = tick()
-    for _, entry in pairs(trackedLoot) do updateLoot(entry, camera, cameraPosition, now) end
-    refreshLootPreviews(now)
+    if camera ~= lastLootCamera or now >= nextLootRefresh then
+        lastLootCamera = camera
+        nextLootRefresh = now + LOOT_REFRESH_INTERVAL
+        refreshLootEntries(camera.CFrame.Position, now)
+    end
+    local stride
+    if lootConfig.ReduceOverlap then
+        table.clear(lootScreenCells)
+        stride = math.ceil(camera.ViewportSize.X / LOOT_CELL_SIZE) + 16
+    end
+    for _, entry in ipairs(nearbyLoot) do drawLoot(entry, camera, stride, now) end
+    if #previewCandidates > 0 or next(activePreviews) then refreshLootPreviews(now) end
 end)
 
 -- Keep the combat code separate from the ESP/menu implementation. It installs
@@ -1484,14 +1573,17 @@ local LootSection = Tabs.Loot:Section({ Name = "Loot ESP", Side = "Left" })
 local LootFilters = Tabs.Loot:Section({ Name = "Categories", Side = "Right" })
 LootSection:Toggle({ Name = "Enable Loot ESP", Flag = "GameTest_LootEnabled", Default = false, Callback = setLootEnabled })
 LootSection:Slider({ Name = "Loot Distance", Flag = "GameTest_LootDistance", Min = 0, Max = 800, Default = lootConfig.MaxDistance, Decimal = 1,
-    Callback = function(value) lootConfig.MaxDistance = value end })
-LootSection:Toggle({ Name = "Show Loot Distance", Flag = "GameTest_LootShowDistance", Default = true, Callback = function(value) lootConfig.ShowDistance = value end })
+    Callback = function(value) lootConfig.MaxDistance = value; nextLootRefresh = 0 end })
+LootSection:Toggle({ Name = "Show Loot Distance", Flag = "GameTest_LootShowDistance", Default = true,
+    Callback = function(value) lootConfig.ShowDistance = value; nextLootRefresh = 0 end })
 LootSection:Toggle({ Name = "Show Loot Icons", Flag = "GameTest_LootIcons", Default = true,
-    Callback = function(value) lootConfig.ShowIcons = value end })
+    Callback = function(value) lootConfig.ShowIcons = value; nextLootRefresh = 0 end })
+LootSection:Toggle({ Name = "Reduce Overlap", Flag = "GameTest_LootReduceOverlap", Default = true,
+    Callback = function(value) lootConfig.ReduceOverlap = value end })
 for _, category in ipairs({"Weapons", "Ammo", "Gear", "Attachments", "Medical", "Throwables", "Other"}) do
     local name = category
     LootFilters:Toggle({ Name = name, Flag = "GameTest_Loot_" .. name, Default = true,
-        Callback = function(value) lootConfig.Categories[name] = value end })
+        Callback = function(value) lootConfig.Categories[name] = value; nextLootRefresh = 0 end })
 end
 
 -- Silent aim is off until explicitly enabled; settings may be adjusted first.
