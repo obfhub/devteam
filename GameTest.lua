@@ -673,6 +673,18 @@ addSmartGuns("Sidearm", 1, "Ammo_9mm", {"P92"})
 addSmartGuns("Sidearm", 1, "Ammo_762", {"R1895"})
 addSmartGuns("Sidearm", 3, "FlareRound", {"FlareGun"})
 
+local weaponAttachmentClasses = {}
+for class, ids in pairs({
+    AR = {"HK416", "AKM", "BerylM762", "SCARL", "M16A4", "Groza", "AUG"},
+    SMG = {"UMP45", "Vector", "MicroUZI", "Tommy"},
+    SR = {"AWM", "Kar98k", "M24", "SKS", "SLR", "Mini14", "VSS", "Mk14"},
+    SG = {"S1897", "S686", "S12K", "DBS"},
+}) do
+    for _, id in ipairs(ids) do weaponAttachmentClasses[id] = class end
+end
+local smartWeaponSlots = {Primary1 = true, Primary2 = true, Pistol = true, Secondary = true}
+local smartSlotAliases = {primary1 = "Primary1", primary2 = "Primary2", pistol = "Pistol", secondary = "Pistol"}
+local smartSkippedWeapons = {Pan = true, Sickle = true, Machete = true, Crowbar = true, P92 = true, P18C = true, R1895 = true}
 local smartLootState = {NextRead = 0}
 local smartCountFields = {"Count", "Quantity", "Amount", "StackCount"}
 
@@ -687,6 +699,37 @@ end
 local function smartItemId(value)
     local name = itemName(value)
     return name and lootIconNames[lootIconKey(name)] or nil
+end
+
+local function readSmartWeaponSlots(character, playerGui)
+    local result = {}
+    local gear = character:FindFirstChild("CombatGear")
+    for _, field in ipairs({"Primary1", "Primary2", "Pistol", "Secondary"}) do
+        local slot = smartSlotAliases[field:lower()]
+        local id = smartItemId(readField(gear, field) or readField(character, field))
+        if not result[slot] and SMART_GUNS[id] then result[slot] = id end
+    end
+
+    local inventory = playerGui and playerGui:FindFirstChild("UI_Inventory")
+    local root = inventory and inventory:FindFirstChild("Root")
+    local right = root and root:FindFirstChild("Right")
+    local weaponsPanel = right and right:FindFirstChild("Weapons")
+    if not weaponsPanel then return result end
+    for _, widget in ipairs(weaponsPanel:GetDescendants()) do
+        if not smartWeaponSlots[widget.Name] or not widget:IsA("GuiObject") or not widget.Visible then continue end
+        local slot = smartSlotAliases[widget.Name:lower()]
+        if result[slot] then continue end
+        local id = smartItemId(readField(widget, "WeaponId") or readField(widget, "ItemId") or readField(widget, "ItemName"))
+        if not SMART_GUNS[id] then
+            for _, label in ipairs(widget:GetDescendants()) do
+                if not (label:IsA("TextLabel") or label:IsA("TextButton")) or not label.Visible then continue end
+                id = smartItemId(label.Text)
+                if SMART_GUNS[id] then break end
+            end
+        end
+        if SMART_GUNS[id] then result[slot] = id end
+    end
+    return result
 end
 
 local function readBackpackCounts(playerGui, previousRows)
@@ -779,12 +822,15 @@ local function refreshSmartLoot(now)
     if now < state.NextRead then return state.Loadout end
     state.NextRead = now + 0.35
 
-    local snapshot = {Gear = {}, Owned = {}, Ammo = {}, BestTier = {}, Counts = {}}
+    local snapshot = {Gear = {}, Owned = {}, AttachmentClasses = {}, BestTier = {}, Counts = {}}
+    local playerGui = lplayer:FindFirstChildOfClass("PlayerGui")
+    local slots = readSmartWeaponSlots(character, playerGui)
     local function addGun(id)
         local rule = SMART_GUNS[id]
         if not rule or snapshot.Owned[id] then return end
         snapshot.Owned[id] = true
-        snapshot.Ammo[rule.Ammo] = true
+        local attachmentClass = weaponAttachmentClasses[id]
+        if attachmentClass then snapshot.AttachmentClasses[attachmentClass] = true end
         snapshot.BestTier[rule.Slot] = math.max(snapshot.BestTier[rule.Slot] or 0, rule.Tier)
     end
     for _, name in ipairs(getInventory(character)) do
@@ -798,7 +844,9 @@ local function refreshSmartLoot(now)
             if tool:IsA("Tool") then addGun(smartItemId(tool.Name)) end
         end
     end
-    local active = smartItemId(getEquipped(character))
+    for _, id in pairs(slots) do addGun(id) end
+    local equipped = getEquipped(character)
+    local active = smartItemId(equipped) or slots[smartSlotAliases[lootIconKey(equipped)]]
     addGun(active)
     local rule = SMART_GUNS[active]
     local activeWeapon = active and (character:FindFirstChild(active) or (backpack and backpack:FindFirstChild(active)))
@@ -808,7 +856,6 @@ local function refreshSmartLoot(now)
         snapshot.ActiveAmmo = LOOT_CATEGORY[declaredAmmo] == "Ammo" and declaredAmmo or rule.Ammo
     end
 
-    local playerGui = lplayer:FindFirstChildOfClass("PlayerGui")
     local rows, counts = readBackpackCounts(playerGui, state.BackpackRows)
     state.BackpackRows = rows
     local items = character:FindFirstChild("Inventory")
@@ -829,21 +876,25 @@ local function refreshSmartLoot(now)
 end
 
 local function smartLootMatches(entry, snapshot)
-    if not snapshot then return true end
     local id, category = entry.ItemId, entry.Category
+    if lootConfig.SmartLoot and category == "Weapons" and smartSkippedWeapons[id] then return false end
+    if not snapshot then return not lootConfig.SmartLoot or category ~= "Ammo" end
     if category == "Gear" then
         local kind, level = armorIdentity(id)
         return not kind or not level or level >= (snapshot.Gear[kind] or 0)
     end
     if category == "Weapons" then
         local rule = SMART_GUNS[id]
-        if not rule or snapshot.Owned[id] then return true end
+        if id == "Kar98k" or not rule or snapshot.Owned[id] then return true end
         return rule.Tier > (snapshot.BestTier[rule.Slot] or 0)
     end
-    if category == "Ammo" then
-        if snapshot.ActiveAmmo and id ~= snapshot.ActiveAmmo then return false end
-        if not snapshot.ActiveAmmo and next(snapshot.Ammo) and not snapshot.Ammo[id] then return false end
+    if category == "Attachments" then
+        local class = id:match("_(AR)$") or id:match("_(SMG)$") or id:match("_(SR)$")
+        if id == "Choke" or id == "Duckbill" then class = "SG" end
+        if class then return snapshot.AttachmentClasses[class] == true end
+        return next(snapshot.Owned) ~= nil
     end
+    if category == "Ammo" and id ~= snapshot.ActiveAmmo then return false end
     local count, threshold = snapshot.Counts[id], SMART_LOOT_TARGETS[id]
     return count == nil or threshold == nil or count < threshold
 end
