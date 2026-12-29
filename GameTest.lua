@@ -83,7 +83,7 @@ local distances = drawing.Distances
 local weapons = drawing.Weapons
 local inventory = drawing.Inventory
 local lootConfig = {
-    Enabled = false, MaxDistance = 150, ShowDistance = true,
+    Enabled = false, MaxDistance = 150, ShowDistance = true, ShowIcons = true,
     Categories = {Weapons = true, Ammo = true, Gear = true, Attachments = true, Medical = true, Throwables = true, Other = true},
 }
 local lplayer = Players2.LocalPlayer
@@ -575,6 +575,116 @@ local lootFolder, lootAddedConnection, lootRemovedConnection, lootGui
 local trackedLoot = {}
 local lootElapsed = 0
 local LOOT_HELPERS = {LootGlow = true, LootHighlight = true}
+local LOOT_CATEGORY_ICONS = {
+    Weapons = "rbxassetid://134242818164054",
+    Ammo = "rbxassetid://81973586053257",
+    Gear = "rbxassetid://110987169760162",
+    Attachments = "rbxassetid://135684703553372",
+    Medical = "rbxassetid://129352925579546",
+    Throwables = "rbxassetid://139223800924636",
+    Other = "rbxassetid://97261141732706",
+}
+local inventoryLootIcons = {}
+local lootIconRevision = 0
+local nextLootIconScan = 0
+local lootIconNames = {}
+local ambiguousLootIconNames = {}
+
+local function lootIconKey(text)
+    return (text:gsub("<[^>]*>", ""):lower():gsub("[^%w]", ""))
+end
+
+local function registerLootIconName(name, itemId)
+    local key = lootIconKey(name)
+    if key == "" or ambiguousLootIconNames[key] then return end
+    if lootIconNames[key] and lootIconNames[key] ~= itemId then
+        lootIconNames[key] = nil
+        ambiguousLootIconNames[key] = true
+    else
+        lootIconNames[key] = itemId
+    end
+end
+
+for itemId, category in pairs(LOOT_CATEGORY) do
+    local displayName = friendlyItemName(itemId)
+    registerLootIconName(itemId, itemId)
+    registerLootIconName(displayName, itemId)
+    if category == "Ammo" then
+        registerLootIconName((displayName:gsub(" Ammo$", "")), itemId)
+    end
+end
+
+local function getInventoryIconItem(row)
+    for _, attribute in ipairs({"ItemId", "ItemID", "ItemName"}) do
+        local value = row:GetAttribute(attribute)
+        local itemId = type(value) == "string" and lootIconNames[lootIconKey(value)]
+        if itemId then return itemId end
+    end
+
+    local itemId
+    for _, child in ipairs(row:GetDescendants()) do
+        if child:IsA("TextLabel") or child:IsA("TextButton") then
+            local match = lootIconNames[lootIconKey(child.Text)]
+            if match then
+                if itemId and itemId ~= match then return nil end
+                itemId = match
+            end
+        end
+    end
+    return itemId
+end
+
+local function refreshInventoryLootIcons(now)
+    if not lootConfig.ShowIcons or now < nextLootIconScan then return end
+    nextLootIconScan = now + 0.75
+    local playerGui = lplayer:FindFirstChildOfClass("PlayerGui")
+    local ui = playerGui and playerGui:FindFirstChild("UI_Inventory")
+    local root = ui and ui:FindFirstChild("Root")
+    local right = root and root:FindFirstChild("Right")
+    local backpack = right and right:FindFirstChild("Backpack")
+    local rows = backpack and backpack:FindFirstChild("ScrollingFrame")
+    if not rows then return end
+
+    local changed = false
+    for _, row in ipairs(rows:GetChildren()) do
+        if not row:IsA("GuiObject") or not row.Visible then continue end
+        local box = row:FindFirstChild("IconBox")
+        local icon = box and box:FindFirstChild("Icon")
+        local photo = icon and icon:FindFirstChild("Photo")
+        if not photo or not (photo:IsA("ImageLabel") or photo:IsA("ImageButton")) or photo.Image == "" then continue end
+        local itemId = getInventoryIconItem(row)
+        if not itemId then continue end
+        local existing = inventoryLootIcons[itemId]
+        if not existing or existing.Image ~= photo.Image or existing.Offset ~= photo.ImageRectOffset or existing.Size ~= photo.ImageRectSize then
+            inventoryLootIcons[itemId] = { Image = photo.Image, Offset = photo.ImageRectOffset, Size = photo.ImageRectSize }
+            changed = true
+        end
+    end
+    if changed then lootIconRevision += 1 end
+end
+
+local function updateLootIcon(entry)
+    local icon = entry.Icon
+    if not lootConfig.ShowIcons then
+        if icon and icon.Visible then icon.Visible = false end
+        return
+    end
+    if not icon then
+        icon = create("ImageLabel", {
+            Parent = entry.Label, AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 0, 0),
+            Size = UDim2.fromOffset(24, 24), BackgroundTransparency = 1, ScaleType = Enum.ScaleType.Fit,
+        })
+        entry.Icon = icon
+    end
+    if entry.IconRevision ~= lootIconRevision then
+        local learned = inventoryLootIcons[lootIconNames[lootIconKey(entry.Name)]]
+        icon.Image = learned and learned.Image or LOOT_CATEGORY_ICONS[entry.Category]
+        icon.ImageRectOffset = learned and learned.Offset or Vector2.zero
+        icon.ImageRectSize = learned and learned.Size or Vector2.zero
+        entry.IconRevision = lootIconRevision
+    end
+    if not icon.Visible then icon.Visible = true end
+end
 
 local function getLootGui()
     if not lootGui then
@@ -627,6 +737,7 @@ local function updateLoot(entry, camera, cameraPosition, now)
         entry.Category = lootCategory(entry.Name)
         entry.DisplayName = formatInventoryItem(entry.Name)
         entry.Text = nil
+        entry.IconRevision = nil
     end
     if LOOT_HELPERS[entry.Name] or not lootConfig.Categories[entry.Category] then hideLoot(entry); return end
     local root = entry.Root
@@ -659,6 +770,7 @@ local function updateLoot(entry, camera, cameraPosition, now)
         entry.Text = text
         entry.Label.Text = text
     end
+    updateLootIcon(entry)
     if not entry.Visible then
         entry.Visible = true
         entry.Label.Visible = true
@@ -1109,6 +1221,7 @@ Library:Connection(RunService2.RenderStepped, function(dt)
     if lootGui and not lootGui.Enabled then lootGui.Enabled = true end
     local cameraPosition = camera.CFrame.Position
     local now = tick()
+    refreshInventoryLootIcons(now)
     for _, entry in pairs(trackedLoot) do updateLoot(entry, camera, cameraPosition, now) end
 end)
 
@@ -1227,6 +1340,8 @@ LootSection:Toggle({ Name = "Enable Loot ESP", Flag = "GameTest_LootEnabled", De
 LootSection:Slider({ Name = "Loot Distance", Flag = "GameTest_LootDistance", Min = 0, Max = 800, Default = lootConfig.MaxDistance, Decimal = 1,
     Callback = function(value) lootConfig.MaxDistance = value end })
 LootSection:Toggle({ Name = "Show Loot Distance", Flag = "GameTest_LootShowDistance", Default = true, Callback = function(value) lootConfig.ShowDistance = value end })
+LootSection:Toggle({ Name = "Show Loot Icons", Flag = "GameTest_LootIcons", Default = true,
+    Callback = function(value) lootConfig.ShowIcons = value end })
 for _, category in ipairs({"Weapons", "Ammo", "Gear", "Attachments", "Medical", "Throwables", "Other"}) do
     local name = category
     LootFilters:Toggle({ Name = name, Flag = "GameTest_Loot_" .. name, Default = true,
