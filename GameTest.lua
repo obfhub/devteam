@@ -11,6 +11,7 @@ local Workspace2  = cloneref(game:GetService("Workspace"))
 local RunService2 = cloneref(game:GetService("RunService"))
 local Players2    = cloneref(game:GetService("Players"))
 local CoreGui2    = gethui()
+local InputService2 = cloneref(game:GetService("UserInputService"))
 local GuiService2 = cloneref(game:GetService("GuiService"))
 
 -- ================================================================
@@ -405,53 +406,117 @@ local function create(class, properties)
     return instance
 end
 
-local INVENTORY_TARGET = 24
+local INVENTORY_HEADER = 24
+local INVENTORY_TARGET = 22
 local INVENTORY_ROW = 19
-local INVENTORY_MAX_ROWS = 5
+local INVENTORY_MAX_ROWS = 8
 local THEME_ACCENT = Color3.fromRGB(255, 0, 242)
 local THEME_TEXT = Color3.fromRGB(221, 223, 222)
 
-local function createInventoryPanel(section)
-    local holder = create("Frame", {
-        Parent = section.Items.Elements, Size = UDim2.new(1, 0, 0, INVENTORY_TARGET),
-        BackgroundColor3 = Color3.fromRGB(17, 19, 19), BorderSizePixel = 0,
+local function createInventoryPanel()
+    local gui = create("ScreenGui", {
+        Parent = CoreGui2, Name = "ObfHub_InventoryView", IgnoreGuiInset = true,
+        ResetOnSpawn = false, ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+        DisplayOrder = 999998, Enabled = inventory.Enabled,
     })
-    Library:Themify(holder, "background", "BackgroundColor3")
+    local holder = create("Frame", {
+        Parent = gui, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -12, 0.5, 0),
+        Size = UDim2.fromOffset(220, INVENTORY_HEADER + INVENTORY_TARGET + INVENTORY_ROW + 10),
+        BorderSizePixel = 0, BackgroundColor3 = BLACK,
+    })
+    Library:Themify(holder, "window_outline", "BackgroundColor3")
+    local inline = create("Frame", {
+        Parent = holder, Position = UDim2.fromOffset(1, 1), Size = UDim2.new(1, -2, 1, -2),
+        BorderSizePixel = 0, BackgroundColor3 = Color3.fromRGB(25, 27, 27),
+    })
+    Library:Themify(inline, "inline", "BackgroundColor3")
+    local background = create("Frame", {
+        Parent = inline, Position = UDim2.fromOffset(1, 1), Size = UDim2.new(1, -2, 1, -2),
+        BorderSizePixel = 0, BackgroundColor3 = Color3.fromRGB(17, 19, 19), ClipsDescendants = true,
+    })
+    Library:Themify(background, "background", "BackgroundColor3")
+    local accent = create("Frame", {
+        Parent = background, Size = UDim2.new(0, 2, 1, 0), BorderSizePixel = 0,
+        BackgroundColor3 = THEME_ACCENT, ZIndex = 5,
+    })
+    Library:Themify(accent, "accent", "BackgroundColor3")
+    local header = create("Frame", {
+        Parent = background, Size = UDim2.new(1, 0, 0, INVENTORY_HEADER), Active = true,
+        BackgroundColor3 = Color3.fromRGB(20, 23, 22), BorderSizePixel = 0, ZIndex = 6,
+    })
+    Library:Themify(header, "visible_backgrounds", "BackgroundColor3")
+    local title = create("TextLabel", {
+        Parent = header, Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
+        Font = Enum.Font.Code, TextSize = 12, TextColor3 = THEME_TEXT, Text = "INVENTORY", ZIndex = 7,
+    })
+    Library:Themify(title, "text_color", "TextColor3")
+    local separator = create("Frame", {
+        Parent = background, Position = UDim2.fromOffset(3, INVENTORY_HEADER),
+        Size = UDim2.new(1, -6, 0, 1), BackgroundColor3 = THEME_ACCENT,
+        BackgroundTransparency = 0.65, BorderSizePixel = 0, ZIndex = 6,
+    })
+    Library:Themify(separator, "accent", "BackgroundColor3")
     local targetLabel = create("TextLabel", {
-        Parent = holder, Position = UDim2.fromOffset(8, 0),
-        Size = UDim2.new(1, -16, 0, INVENTORY_TARGET), BackgroundTransparency = 1,
+        Parent = background, Position = UDim2.fromOffset(9, INVENTORY_HEADER + 1),
+        Size = UDim2.new(1, -18, 0, INVENTORY_TARGET), BackgroundTransparency = 1,
         Font = Enum.Font.Code, TextSize = 12, TextColor3 = THEME_TEXT, Text = "No target",
-        TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+        TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 6,
     })
     Library:Themify(targetLabel, "text_color", "TextColor3")
     local scroll = create("ScrollingFrame", {
-        Parent = holder, Position = UDim2.fromOffset(0, INVENTORY_TARGET),
-        Size = UDim2.new(1, 0, 0, 0), CanvasSize = UDim2.fromOffset(0, 0), ScrollingDirection = Enum.ScrollingDirection.Y,
-        ScrollBarThickness = 3, ScrollBarImageColor3 = THEME_ACCENT,
-        BackgroundTransparency = 1, BorderSizePixel = 0, ClipsDescendants = true,
+        Parent = background, Position = UDim2.fromOffset(0, INVENTORY_HEADER + INVENTORY_TARGET + 3),
+        Size = UDim2.new(1, 0, 0, INVENTORY_ROW + 2), CanvasSize = UDim2.fromOffset(0, INVENTORY_ROW + 2),
+        ScrollBarThickness = 2, ScrollBarImageColor3 = THEME_ACCENT,
+        BackgroundTransparency = 1, BorderSizePixel = 0, ClipsDescendants = true, ZIndex = 6,
     })
     Library:Themify(scroll, "accent", "ScrollBarImageColor3")
-    inventoryPanel.Section = section.Items.Section
-    inventoryPanel.Holder = holder
-    inventoryPanel.TargetLabel = targetLabel
-    inventoryPanel.Scroll = scroll
-    inventoryPanel.Section.Visible = inventory.Enabled
-end
+    inventoryPanel.Gui, inventoryPanel.Holder, inventoryPanel.TargetLabel, inventoryPanel.Scroll = gui, holder, targetLabel, scroll
 
-local function inventoryPanelVisible()
-    if not inventory.Enabled then return false end
-    local ancestor = inventoryPanel.Holder
-    while ancestor do
-        if ancestor:IsA("GuiObject") and not ancestor.Visible then return false end
-        if ancestor:IsA("ScreenGui") then return ancestor.Enabled end
-        ancestor = ancestor.Parent
-    end
-    return false
+    local dragInput, dragStart, startPosition
+    Library:Connection(header.InputBegan, function(input)
+        if inventoryPanel.Dragging then return end
+        if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
+        dragInput = input
+        inventoryPanel.Dragging = true
+        dragStart = input.UserInputType == Enum.UserInputType.Touch
+            and Vector2.new(input.Position.X, input.Position.Y) or InputService2:GetMouseLocation()
+        startPosition = holder.AbsolutePosition
+    end)
+    Library:Connection(InputService2.InputChanged, function(input)
+        if not dragInput or not inventoryPanel.Dragging then return end
+        local pointer
+        if dragInput.UserInputType == Enum.UserInputType.Touch then
+            if input ~= dragInput then return end
+            pointer = Vector2.new(input.Position.X, input.Position.Y)
+        elseif input.UserInputType == Enum.UserInputType.MouseMovement then
+            pointer = InputService2:GetMouseLocation()
+        else
+            return
+        end
+        local camera = Workspace2.CurrentCamera
+        if not camera then return end
+        local viewport = camera.ViewportSize
+        local position = startPosition + (pointer - dragStart)
+        holder.AnchorPoint = Vector2.new(0, 0)
+        holder.Position = UDim2.fromOffset(
+            math.clamp(position.X, 0, math.max(0, viewport.X - holder.AbsoluteSize.X)),
+            math.clamp(position.Y, 0, math.max(0, viewport.Y - holder.AbsoluteSize.Y))
+        )
+    end)
+    Library:Connection(InputService2.InputEnded, function(input)
+        if not dragInput then return end
+        if input == dragInput or (dragInput.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseButton1) then
+            dragInput = nil
+            inventoryPanel.Dragging = false
+            inventoryPanel.NextRefresh = 0
+        end
+    end)
 end
 
 local function setInventoryEnabled(enabled)
     inventory.Enabled = enabled
-    if inventoryPanel.Section then inventoryPanel.Section.Visible = enabled end
+    if inventoryPanel.Gui then inventoryPanel.Gui.Enabled = enabled end
+    inventoryPanel.Dragging = false
     inventoryPanel.Target = nil
     inventoryPanel.Signature = nil
     inventoryPanel.NextRefresh = 0
@@ -459,7 +524,7 @@ end
 
 local function updateInventoryPanel(target, now)
     local panel = inventoryPanel
-    if not inventory.Enabled or not panel.Holder then return end
+    if not inventory.Enabled or not panel.Gui or panel.Dragging then return end
     local targetName = target and (target.player and target.player.Name or "[BOT] " .. target.character.Name) or "No target"
     if panel.Target ~= target or panel.TargetLabel.Text ~= targetName then
         panel.Target = target
@@ -474,7 +539,7 @@ local function updateInventoryPanel(target, now)
     local signature = table.concat(items, "\0")
     if panel.Signature == signature then return end
     panel.Signature = signature
-    local count = target and math.max(1, #items) or 0
+    local count = math.max(1, #items)
     for index = 1, count do
         local row = panel.Rows[index]
         if not row then
@@ -488,14 +553,18 @@ local function updateInventoryPanel(target, now)
             Library:Themify(row, "text_color", "TextColor3")
             panel.Rows[index] = row
         end
-        row.Text = items[index] and formatInventoryItem(items[index]) or "Empty inventory"
+        row.Text = items[index] and formatInventoryItem(items[index]) or (target and "Empty inventory" or "-")
         row.Visible = true
     end
     for index = count + 1, #panel.Rows do panel.Rows[index].Visible = false end
-    local height = math.min(count, INVENTORY_MAX_ROWS) * INVENTORY_ROW
+    local height = math.min(count, INVENTORY_MAX_ROWS) * INVENTORY_ROW + 2
     panel.Scroll.Size = UDim2.new(1, 0, 0, height)
-    panel.Scroll.CanvasSize = UDim2.fromOffset(0, count * INVENTORY_ROW)
-    panel.Holder.Size = UDim2.new(1, 0, 0, INVENTORY_TARGET + height)
+    panel.Scroll.CanvasSize = UDim2.fromOffset(0, count * INVENTORY_ROW + 2)
+    panel.Holder.Size = UDim2.fromOffset(220, INVENTORY_HEADER + INVENTORY_TARGET + height + 8)
+end
+
+local function inventoryPanelVisible()
+    return inventory.Enabled and inventoryPanel.Gui ~= nil and inventoryPanel.Gui.Enabled
 end
 
 local function inventoryAimPoint(camera)
@@ -509,11 +578,13 @@ local crateFolder, crateAddedConnection, crateRemovedConnection
 local trackedLoot = {}
 local nearbyLoot = {}
 local lootScreenCells = {}
+local occupiedLootCells = {}
 local nextLootRefresh = 0
 local lootTrackOrder = 0
 local LOOT_REFRESH_INTERVAL = 0.1
 local STUDS_PER_METER = 3.5714285714
-local LOOT_CELL_SIZE = 24
+local LOOT_CELL_SIZE = 64
+local LOOT_LABEL_RETURN_DELAY = 0.16
 local LOOT_CARD_HEIGHT = 24
 local LOOT_CARD_PADDING = 6
 local LOOT_ICON_WIDTH = 18
@@ -865,7 +936,7 @@ local function refreshLootEntries(cameraPosition, now)
             local bounds = lootTextService:GetTextSize(plainName, LOOT_TEXT_SIZE, LOOT_FONT, Vector2.new(1000, LOOT_CARD_HEIGHT))
             entry.NameWidth = math.clamp(math.ceil(bounds.X) + 1, 1, LOOT_NAME_LIMIT)
         end
-        entry.DistanceSquared = distanceSquared
+        entry.OverlapPriority = entry.Visible and distanceSquared * 0.9 or distanceSquared
         entry.Distance = (isCrate or lootConfig.ShowDistance) and math.floor(math.sqrt(distanceSquared) / STUDS_PER_METER) or nil
         entry.HeightOffset = Vector3.new(0, root.Size.Y * 0.5 + 0.15, 0)
         entry.TextInset = lootConfig.ShowIcons and LOOT_ICON_SLOT or LOOT_CARD_PADDING
@@ -874,24 +945,53 @@ local function refreshLootEntries(cameraPosition, now)
     end
     table.sort(nearbyLoot, function(left, right)
         if left.IsCrate ~= right.IsCrate then return left.IsCrate == true end
-        if left.DistanceSquared == right.DistanceSquared then return left.Order < right.Order end
-        return left.DistanceSquared < right.DistanceSquared
+        if left.OverlapPriority == right.OverlapPriority then return left.Order < right.Order end
+        return left.OverlapPriority < right.OverlapPriority
     end)
 end
 
-local function reserveLootLabel(x, y, width, stride)
-    local half = width * 0.5 + 1
-    local left = math.floor((x - half) / LOOT_CELL_SIZE)
-    local right = math.floor((x + half) / LOOT_CELL_SIZE)
-    local top = math.floor((y - LOOT_CARD_HEIGHT - 1) / LOOT_CELL_SIZE)
-    local bottom = math.floor((y + 1) / LOOT_CELL_SIZE)
-    for row = top, bottom do
-        for column = left, right do
-            if lootScreenCells[row * stride + column] then return false end
+local function clearLootScreenCells()
+    for _, bucket in ipairs(occupiedLootCells) do table.clear(bucket) end
+    table.clear(occupiedLootCells)
+end
+
+local function reserveLootLabel(entry, x, y, stride, now)
+    if entry.OverlapHiddenUntil and now < entry.OverlapHiddenUntil then return false end
+    local half = entry.CardWidth * 0.5
+    local left, right, top, bottom = x - half, x + half, y - LOOT_CARD_HEIGHT, y
+    local clearance = entry.Visible and -3 or 4
+    local padding = math.max(0, clearance)
+    local firstColumn = math.floor((left - padding) / LOOT_CELL_SIZE)
+    local lastColumn = math.floor((right + padding) / LOOT_CELL_SIZE)
+    local firstRow = math.floor((top - padding) / LOOT_CELL_SIZE)
+    local lastRow = math.floor((bottom + padding) / LOOT_CELL_SIZE)
+    for row = firstRow, lastRow do
+        for column = firstColumn, lastColumn do
+            local bucket = lootScreenCells[row * stride + column]
+            if not bucket then continue end
+            for _, other in ipairs(bucket) do
+                if left < other.OverlapRight + clearance and right > other.OverlapLeft - clearance
+                    and top < other.OverlapBottom + clearance and bottom > other.OverlapTop - clearance then
+                    entry.OverlapHiddenUntil = now + LOOT_LABEL_RETURN_DELAY
+                    return false
+                end
+            end
         end
     end
-    for row = top, bottom do
-        for column = left, right do lootScreenCells[row * stride + column] = true end
+
+    entry.OverlapHiddenUntil = nil
+    entry.OverlapLeft, entry.OverlapRight, entry.OverlapTop, entry.OverlapBottom = left, right, top, bottom
+    for row = math.floor(top / LOOT_CELL_SIZE), math.floor(bottom / LOOT_CELL_SIZE) do
+        for column = math.floor(left / LOOT_CELL_SIZE), math.floor(right / LOOT_CELL_SIZE) do
+            local key = row * stride + column
+            local bucket = lootScreenCells[key]
+            if not bucket then
+                bucket = {}
+                lootScreenCells[key] = bucket
+            end
+            if #bucket == 0 then table.insert(occupiedLootCells, bucket) end
+            table.insert(bucket, entry)
+        end
     end
     return true
 end
@@ -928,7 +1028,7 @@ local function drawLoot(entry, camera, stride, now)
     local screen, onScreen = camera:WorldToScreenPoint(root.Position + entry.HeightOffset)
     if not onScreen or screen.Z <= 0 then hideLoot(entry); return end
     local x, y = math.round(screen.X), math.round(screen.Y)
-    if stride and not reserveLootLabel(x, y, entry.CardWidth, stride) then hideLoot(entry); return end
+    if stride and not reserveLootLabel(entry, x, y, stride, now) then hideLoot(entry); return end
     if not entry.Label then createLootLabel(entry) end
 
     if entry.X ~= x or entry.Y ~= y then
@@ -969,6 +1069,7 @@ local function setWorldMarkersEnabled(settings, enabled)
     nextLootRefresh = 0
     if lootGui then lootGui.Enabled = lootConfig.Enabled or supplyCrates.Enabled end
     if not enabled then
+        clearLootScreenCells()
         local isCrateToggle = settings == supplyCrates
         for _, entry in pairs(trackedLoot) do
             if (entry.IsCrate == true) == isCrateToggle then hideLoot(entry) end
@@ -1449,9 +1550,9 @@ Library:Connection(RunService2.RenderStepped, function()
         nextLootRefresh = now + LOOT_REFRESH_INTERVAL
         refreshLootEntries(camera.CFrame.Position, now)
     end
+    clearLootScreenCells()
     local stride
     if lootConfig.ReduceOverlap then
-        table.clear(lootScreenCells)
         stride = math.ceil(camera.ViewportSize.X / LOOT_CELL_SIZE) + 16
     end
     for _, entry in ipairs(nearbyLoot) do drawLoot(entry, camera, stride, now) end
@@ -1506,6 +1607,7 @@ function Library:Unload()
     bindSupplyCrates(nil)
     if lootGui then lootGui:Destroy(); lootGui = nil end
     if espGui then espGui:Destroy(); espGui = nil end
+    if inventoryPanel.Gui then inventoryPanel.Gui:Destroy() end
     table.clear(inventoryPanel)
     return unloadLibrary(self)
 end
@@ -1533,11 +1635,9 @@ local BoxSettings = visualsSection("Boxes", "Left", 3)
 local HealthSettings = visualsSection("Health", "Left", 4)
 local ChamsSettings = visualsSection("Chams", "Left", 5)
 local Preview = visualsSection("ESP Preview", "Right", 1)
-local InventorySection = visualsSection("Inventory Viewer", "Right", 2)
 General:Toggle({ Name = "Enable ESP",      Default = false,                          Callback = setESPEnabled })
 General:Slider({ Name = "Max Distance",    Flag = "ESP_MaxDist", Min = 0, Max = 800, Default = 200, Decimal = 1, Callback = function(v) ESP.MaxDistance = v end })
 General:Toggle({ Name = "Team Check",      Default = false,                          callback = function(v) ESP.TeamCheck = v end })
-General:Toggle({ Name = "Show Inventory", Flag = "GameTest_Inventory", Default = true, Callback = setInventoryEnabled })
 
 local boxesFillT = BoxSettings:Toggle({ Name = "Boxes Fill", Default = false, callback = function(v) ESP.Drawing.Boxes.Filled.Enabled = v; invalidateStyle() end })
 boxesFillT:Colorpicker({ Name = "Fill 1", Flag = "BF1", Color = ESP.Drawing.Boxes.GradientFillRGB1, Callback = function(c) ESP.Drawing.Boxes.GradientFillRGB1 = c; invalidateStyle() end })
@@ -1576,7 +1676,10 @@ chamsT:Colorpicker({ Name = "Fill",    Flag = "ChamsF", Color = ESP.Drawing.Cham
 
 -- ESP preview widget (right side)
 Library:ESPPreview(Preview, ESP)
-createInventoryPanel(InventorySection)
+local inventoryToggle = Preview:Toggle({Name = "Show Inventory", Flag = "GameTest_Inventory", Default = true,
+    Callback = setInventoryEnabled})
+inventoryToggle.Items.Toggle.LayoutOrder = 1
+createInventoryPanel()
 
 -- Loot ESP controls
 local LootSection = Tabs.Loot:Section({ Name = "Loot ESP", Side = "Left" })
