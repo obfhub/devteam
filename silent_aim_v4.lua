@@ -16,6 +16,8 @@
 	hook. The UI toggle disables redirects and future ViewStream holds, but
 	cannot remove installed hooks; rejoin before switching to another version.
 
+	Revision 4 adds an opt-in practice test when no ViewStream packets exist.
+	Do not use that test setting in a real match; it bypasses view verification.
 	Revision 3 models close-range camera/muzzle parallax with separate
 	camera and muzzle directions instead of rejecting it outright.
 	Accepted close shots can still have late claims; this does not establish
@@ -54,6 +56,7 @@ local Config = {
 	ViewBackWindow = 0.16,   -- seconds before the shot whose samples ramp into holdover
 	ViewFwdWindow = 0.20,    -- seconds after the shot whose samples ramp back to real camera
 	RequireViewStream = true, -- do not redirect without recent camera samples
+	PracticeNoViewTest = false, -- explicit opt-in only when no ViewStream packet has ever been produced
 	ViewStaleAfter = 0.65,   -- seconds since the last captured ViewStream packet
 	RequireClaimOrder = false, -- v4 queues redirected hit claims instead of skipping nearby targets
 	MinClaimMargin = 0.20,   -- allow up to one batch interval beyond HoldDelay
@@ -605,7 +608,8 @@ local function computeRedirect(payload, camPos, camLook)
 		return nil, "stale ballistics params"
 	end
 
-	if Config.RequireViewStream and Config.RewriteViewStream then
+	local practiceNoView = Config.PracticeNoViewTest and State.ViewProduced == 0 and State.ViewHeld == 0
+	if Config.RequireViewStream and Config.RewriteViewStream and not practiceNoView then
 		if State.ViewHeld == 0 or State.ViewSent == 0 then
 			return nil, "ViewStream not captured and released yet"
 		end
@@ -695,11 +699,13 @@ local function computeRedirect(payload, camPos, camLook)
 	if not shotTime then
 		return nil, "missing shot timestamp"
 	end
-	for _, previous in ipairs(State.ViewShots) do
-		if math.abs(shotTime - previous.T) < Config.ViewBackWindow + Config.ViewFwdWindow then
-			local difference = angleDegrees(lookDir, previous.lookDir)
-			if difference > Config.MaxBurstDifferenceDegrees then
-				return nil, string.format("conflicting burst directions %.2f deg", difference)
+	if not practiceNoView then
+		for _, previous in ipairs(State.ViewShots) do
+			if math.abs(shotTime - previous.T) < Config.ViewBackWindow + Config.ViewFwdWindow then
+				local difference = angleDegrees(lookDir, previous.lookDir)
+				if difference > Config.MaxBurstDifferenceDegrees then
+					return nil, string.format("conflicting burst directions %.2f deg", difference)
+				end
 			end
 		end
 	end
@@ -718,6 +724,7 @@ local function computeRedirect(payload, camPos, camLook)
 		parallax = parallax,
 		correction = correction,
 		cameraDerived = cameraDerived,
+		practiceNoView = practiceNoView,
 	}
 end
 
@@ -1076,6 +1083,7 @@ local function handleWeaponFire(method, args)
 		at = tnow,
 		back = Config.ViewBackWindow,
 		fwd = Config.ViewFwdWindow,
+		practiceNoView = info.practiceNoView,
 	}
 	State.Pending[#State.Pending + 1] = {
 		oldDir = oldDir,
@@ -1090,12 +1098,14 @@ local function handleWeaponFire(method, args)
 		table.remove(State.Pending, 1)
 	end
 
-	State.ViewShots[#State.ViewShots + 1] = viewShot
-	if type(payload.shotId) == "number" then
-		State.RedirectById[payload.shotId] = viewShot
-	end
-	if #State.ViewShots > 32 then
-		table.remove(State.ViewShots, 1)
+	if not info.practiceNoView then
+		State.ViewShots[#State.ViewShots + 1] = viewShot
+		if type(payload.shotId) == "number" then
+			State.RedirectById[payload.shotId] = viewShot
+		end
+		if #State.ViewShots > 32 then
+			table.remove(State.ViewShots, 1)
+		end
 	end
 
 	State.Redirects = State.Redirects + 1
@@ -1115,11 +1125,11 @@ local function handleWeaponFire(method, args)
 			end
 		end
 		dbg("redirect", string.format(
-			"#%d -> %s (%s) speed=%.2f drag=%.4f zero=%.3fdeg(%s) hold=%.3fdeg resid=%.4f | turn=%.2f deg parallax=%.2f cameraCorrection=%.2f cameraDerived=%s | view produced=%d held=%d shots=%d sent=%d | origin=%s dir=%s look=%s",
+			"#%d -> %s (%s) speed=%.2f drag=%.4f zero=%.3fdeg(%s) hold=%.3fdeg resid=%.4f | turn=%.2f deg parallax=%.2f cameraCorrection=%.2f cameraDerived=%s practiceNoView=%s | view produced=%d held=%d shots=%d sent=%d | origin=%s dir=%s look=%s",
 			State.Redirects, info.name, uid, info.speed, info.drag,
 			math.deg(info.zero), info.zeroOk and "live" or (info.freshParams and "miss" or "stale"),
 			math.deg(math.acos(math.clamp(dot(unit(info.lookDir), unit(info.newDir)), -1, 1))),
-			resid, turn, info.parallax, info.correction, tostring(info.cameraDerived), State.ViewProduced, State.ViewHeld, State.ViewShotProduced, State.ViewSent,
+			resid, turn, info.parallax, info.correction, tostring(info.cameraDerived), tostring(info.practiceNoView), State.ViewProduced, State.ViewHeld, State.ViewShotProduced, State.ViewSent,
 			fmtVec(payload.origin), fmtVec(info.newDir), fmtVec(info.lookDir)))
 	end
 	return true
@@ -1194,7 +1204,7 @@ local function namecallHook(self, ...)
 		if Config.QueueRedirectedClaims and Config.RewriteViewStream
 			and State.ViewProduced > 0
 			and os.clock() - State.LastViewAt <= Config.ViewStaleAfter
-			and R and os.clock() - R.at < Config.ClaimWaitMax
+			and R and not R.practiceNoView and os.clock() - R.at < Config.ClaimWaitMax
 			and (not R.sentAt or os.clock() < R.sentAt + Config.ClaimAfterViewDelay) then
 			if #State.HitQueue < 128 then
 				State.HitQueue[#State.HitQueue + 1] = {
@@ -1291,9 +1301,9 @@ end
 
 if DEBUG then
 	print(string.format(
-		"ready v4+queue EXPERIMENTAL | Enabled=%s MENU_IDLE=%s PROBE_MISS=%s | FOV=%s lead=%s | holdover=%s | ballistics=%s pelletDirs=%s | viewstream=%s dirAngles=%s addShot=%s take=%s hold=%.2fs back=%.2fs fwd=%.2fs queueClaims=%s maxWait=%.2fs clearPath=%s | RewriteLook=%s RewriteViewStream=%s TestMiss=%s",
+		"ready v4+queue EXPERIMENTAL | Enabled=%s MENU_IDLE=%s PROBE_MISS=%s practiceNoView=%s | FOV=%s lead=%s | holdover=%s | ballistics=%s pelletDirs=%s | viewstream=%s dirAngles=%s addShot=%s take=%s hold=%.2fs back=%.2fs fwd=%.2fs queueClaims=%s maxWait=%.2fs clearPath=%s | RewriteLook=%s RewriteViewStream=%s TestMiss=%s",
 		tostring(Config.Enabled), tostring(not Config.Enabled),
-		tostring(Config.Enabled and Config.TestMiss),
+		tostring(Config.Enabled and Config.TestMiss), tostring(Config.PracticeNoViewTest),
 		tostring(Config.FOV), tostring(Config.Lead), tostring(Config.HoldoverConsistent),
 		tostring(Ballistics ~= nil), tostring(raw.pelletDirs ~= nil),
 		tostring(ViewStream ~= nil), tostring(raw.dirAngles ~= nil),
@@ -1304,7 +1314,7 @@ if DEBUG then
 		tostring(Config.RewriteLook), tostring(Config.RewriteViewStream), tostring(Config.TestMiss)))
 end
 
-local Controller = {Revision = 3}
+local Controller = {Revision = 4}
 
 function Controller:SetEnabled(enabled)
 	if enabled and (not Ballistics or not raw.pelletDirs or not ViewStream
@@ -1335,6 +1345,15 @@ end
 
 function Controller:SetTeamCheck(enabled)
 	Config.TeamCheck = enabled == true
+end
+
+function Controller:SetPracticeNoViewTest(enabled)
+	Config.PracticeNoViewTest = enabled == true
+	if DEBUG then
+		dbg("status", Config.PracticeNoViewTest
+			and "practice no-ViewStream test enabled; do not use in real matches"
+			or "practice no-ViewStream test disabled")
+	end
 end
 
 if Ballistics then
