@@ -2,7 +2,7 @@
 	Predictive Camera Lock — standalone client controller
 
 	This is separate from GameTest.lua and silent_aim_v4.lua. It moves the
-	current camera toward the nearest-to-center visible player target and
+		current camera toward the nearest-to-center visible player or bot and
 	leads by estimated projectile travel time. It does not rewrite shot remotes.
 
 	Usage after loading this file:
@@ -26,7 +26,10 @@ local Config = {
 	ProjectileSpeed = 900, -- fallback; update from the active weapon if desired
 	Drag = 0.5, -- fallback
 	AimPart = "Head",
+	TargetPlayers = true,
+	TargetBots = true,
 	TeamCheck = false,
+	Debug = true,
 }
 
 local Ballistics
@@ -51,7 +54,11 @@ rayParams.FilterType = Enum.RaycastFilterType.Exclude
 rayParams.IgnoreWater = false
 
 local function hasClearPath(origin, point, target)
-	rayParams.FilterDescendantsInstances = LocalPlayer.Character and {LocalPlayer.Character} or {}
+	local ignored = {}
+	if LocalPlayer.Character then ignored[#ignored + 1] = LocalPlayer.Character end
+	local camera = Workspace.CurrentCamera
+	if camera then ignored[#ignored + 1] = camera end
+	rayParams.FilterDescendantsInstances = ignored
 	local ok, result = pcall(Workspace.Raycast, Workspace, origin, point - origin, rayParams)
 	return ok and (not result or result.Instance:IsDescendantOf(target))
 end
@@ -73,7 +80,7 @@ end
 
 local function selectTarget(camera)
 	local live = Workspace:FindFirstChild("Live")
-	if not live then return nil end
+	if not live then return nil, "workspace.Live not found" end
 
 	local origin = camera.CFrame.Position
 	local look = camera.CFrame.LookVector
@@ -81,6 +88,7 @@ local function selectTarget(camera)
 	local localCharacter = LocalPlayer.Character
 	local localTeam = Config.TeamCheck and getTeamId(localCharacter) or nil
 	local best, bestDot, bestDistance
+	local candidates, inFov = 0, 0
 
 	for _, character in ipairs(live:GetChildren()) do
 		if character:IsA("Model") and character ~= localCharacter then
@@ -88,36 +96,55 @@ local function selectTarget(camera)
 			local humanoid = character:FindFirstChildOfClass("Humanoid")
 			local part = character:FindFirstChild(Config.AimPart)
 				or character:FindFirstChild("Head")
-			if player and humanoid and humanoid.Health > 0 and part and part:IsA("BasePart")
+			local allowed = (player and Config.TargetPlayers) or (not player and Config.TargetBots)
+			if allowed and humanoid and humanoid.Health > 0 and part and part:IsA("BasePart")
 				and (not localTeam or getTeamId(character) ~= localTeam) then
+				candidates += 1
 				local delta = part.Position - origin
 				local distance = delta.Magnitude
 				if distance > 1 and distance <= Config.MaxDistance then
 					local alignment = delta.Unit:Dot(look)
-					if alignment >= minDot and hasClearPath(origin, part.Position, character)
-						and (not bestDot or alignment > bestDot
-							or (alignment == bestDot and distance < bestDistance)) then
-						best, bestDot, bestDistance = {Character = character, Part = part}, alignment, distance
+					if alignment >= minDot then
+						inFov += 1
+						if hasClearPath(origin, part.Position, character)
+							and (not bestDot or alignment > bestDot
+								or (alignment == bestDot and distance < bestDistance)) then
+							best, bestDot, bestDistance = {Character = character, Part = part}, alignment, distance
+						end
 					end
 				end
 			end
 		end
 	end
-	return best
+	if best then return best, "target acquired" end
+	if candidates == 0 then return nil, "no eligible living players or bots in workspace.Live" end
+	if inFov == 0 then return nil, "no player or bot inside FOV/range" end
+	return nil, "all candidates are blocked"
 end
 
-local Controller = {Revision = 1}
+local Controller = {Revision = 2}
 local bindName = "StandalonePredictiveCameraLock"
+local lastStatus = "disabled"
+local lastStatusPrint = 0
 
 function Controller:SetEnabled(enabled)
 	Config.Enabled = enabled == true
 	if Config.Enabled then
+		lastStatus = "searching for visible player or bot"
 		RunService:BindToRenderStep(bindName, Enum.RenderPriority.Camera.Value + 1, function(dt)
 			if not Config.Enabled then return end
 			local camera = Workspace.CurrentCamera
 			if not camera then return end
-			local selected = selectTarget(camera)
-			if not selected then return end
+			local selected, reason = selectTarget(camera)
+			lastStatus = reason
+			if not selected then
+				local now = os.clock()
+				if Config.Debug and now - lastStatusPrint >= 1 then
+					lastStatusPrint = now
+					warn("[CameraLock] " .. reason)
+				end
+				return
+			end
 
 			local origin = camera.CFrame.Position
 			local part = selected.Part
@@ -133,9 +160,23 @@ function Controller:SetEnabled(enabled)
 			local alpha = 1 - math.exp(-math.max(Config.Smoothness, 0) * math.max(dt, 0))
 			camera.CFrame = camera.CFrame:Lerp(desired, alpha)
 		end)
+		if Config.Debug then print("[CameraLock] enabled; scanning players and bots") end
 	else
 		RunService:UnbindFromRenderStep(bindName)
+		lastStatus = "disabled"
+		if Config.Debug then print("[CameraLock] disabled") end
 	end
+end
+
+function Controller:GetStatus()
+	return lastStatus
+end
+
+function Controller:GetSelectedTarget()
+	local camera = Workspace.CurrentCamera
+	if not camera then return nil, "camera unavailable" end
+	local selected, reason = selectTarget(camera)
+	return selected and selected.Character or nil, reason
 end
 
 function Controller:SetFOV(degrees)
@@ -161,6 +202,14 @@ end
 
 function Controller:SetTeamCheck(enabled)
 	Config.TeamCheck = enabled == true
+end
+
+function Controller:SetTargetPlayers(enabled)
+	Config.TargetPlayers = enabled == true
+end
+
+function Controller:SetTargetBots(enabled)
+	Config.TargetBots = enabled == true
 end
 
 return Controller
