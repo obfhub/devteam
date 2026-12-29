@@ -1919,18 +1919,18 @@ local LootSection = Tabs.Loot:Section({ Name = "Loot ESP", Side = "Left" })
 local LootFilters = Tabs.Loot:Section({ Name = "Categories", Side = "Right" })
 LootSection:Toggle({ Name = "Enable Loot ESP", Flag = "GameTest_LootEnabled", Default = false,
     Callback = function(value) setWorldMarkersEnabled(lootConfig, value) end })
-LootSection:Slider({ Name = "Loot Distance", Flag = "GameTest_LootDistance", Min = 0, Max = 800, Default = lootConfig.MaxDistance, Decimal = 1,
-    Callback = function(value) lootConfig.MaxDistance = value; nextLootRefresh = 0 end })
-LootSection:Toggle({ Name = "Show Loot Distance", Flag = "GameTest_LootShowDistance", Default = true,
-    Callback = function(value) lootConfig.ShowDistance = value; nextLootRefresh = 0 end })
-LootSection:Toggle({ Name = "Show Loot Icons", Flag = "GameTest_LootIcons", Default = true,
-    Callback = function(value) lootConfig.ShowIcons = value; nextLootRefresh = 0 end })
 LootSection:Toggle({Name = "Smart Loot", Flag = "GameTest_SmartLoot", Default = false,
     Callback = function(value)
         lootConfig.SmartLoot = value
         smartLootState.NextRead = 0
         nextLootRefresh = 0
     end})
+LootSection:Slider({ Name = "Loot Distance", Flag = "GameTest_LootDistance", Min = 0, Max = 800, Default = lootConfig.MaxDistance, Decimal = 1,
+    Callback = function(value) lootConfig.MaxDistance = value; nextLootRefresh = 0 end })
+LootSection:Toggle({ Name = "Show Loot Distance", Flag = "GameTest_LootShowDistance", Default = true,
+    Callback = function(value) lootConfig.ShowDistance = value; nextLootRefresh = 0 end })
+LootSection:Toggle({ Name = "Show Loot Icons", Flag = "GameTest_LootIcons", Default = true,
+    Callback = function(value) lootConfig.ShowIcons = value; nextLootRefresh = 0 end })
 for _, category in ipairs({"Weapons", "Ammo", "Gear", "Attachments", "Medical", "Throwables", "Other"}) do
     local name = category
     LootFilters:Toggle({ Name = name, Flag = "GameTest_Loot_" .. name, Default = true,
@@ -1989,4 +1989,4 @@ recoilToggle = RecoilSection:Toggle({Name = "No Recoil", Flag = "GameTest_NoReco
 
 -- Config saving
 Library:Configs(Window)
-Library.Notifications:Create({ Name = "GameTest loaded!", LifeTime = 3 })
+Library.Notifications:Create({ Name = "GameTest loaded with Smart Loot", LifeTime = 3 })
