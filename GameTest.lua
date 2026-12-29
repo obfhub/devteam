@@ -1565,6 +1565,9 @@ local aimController
 local aimToggle
 local aimSettings = {FOV = 20, Lead = true, Players = true, Bots = true}
 local AIM_SOURCE = "https://raw.githubusercontent.com/obfhub/devteam/refs/heads/main/silent_aim_v4.lua"
+local recoilController
+local recoilToggle
+local RECOIL_SOURCE = "https://raw.githubusercontent.com/obfhub/devteam/refs/heads/main/no_recoil.lua"
 
 local function setAimEnabled(enabled)
     if not enabled then
@@ -1598,9 +1601,38 @@ local function setAimEnabled(enabled)
     end
 end
 
+local function setNoRecoilEnabled(enabled)
+    if not enabled then
+        if recoilController then recoilController:SetEnabled(false) end
+        return
+    end
+    local ok, err = pcall(function()
+        if not recoilController then
+            local source = game:HttpGet(RECOIL_SOURCE)
+            local chunk, compileError = compile(source)
+            assert(chunk, "[ObfHub] Failed to compile no_recoil.lua: " .. tostring(compileError))
+            local controller = chunk()
+            assert(type(controller) == "table" and type(controller.SetEnabled) == "function",
+                "[ObfHub] no_recoil.lua did not return a controller")
+            recoilController = controller
+        end
+        recoilController:SetEnabled(true)
+    end)
+    if not ok then
+        if recoilController then recoilController:SetEnabled(false) end
+        warn("[ObfHub] No Recoil could not start: " .. tostring(err))
+        Library.Notifications:Create({Name = "No Recoil failed to load; check the console.", LifeTime = 5})
+        if recoilToggle then
+            recoilToggle.Enabled = false
+            recoilToggle.Set(false)
+        end
+    end
+end
+
 local unloadLibrary = Library.Unload
 function Library:Unload()
     setAimEnabled(false)
+    setNoRecoilEnabled(false)
     bindLive(nil)
     lootArtworkStopped = true
     bindLoot(nil)
@@ -1734,6 +1766,10 @@ AimSection:Toggle({Name = "Target Bots", Flag = "GameTest_AimBots", Default = tr
         aimSettings.Bots = value
         if aimController then aimController:SetTargetBots(value) end
     end})
+
+local RecoilSection = Tabs.Combat:Section({Name = "Weapon Handling", Side = "Right"})
+recoilToggle = RecoilSection:Toggle({Name = "No Recoil", Flag = "GameTest_NoRecoil",
+    Default = false, Risky = true, Callback = setNoRecoilEnabled})
 
 -- Config saving
 Library:Configs(Window)
