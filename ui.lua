@@ -16,7 +16,7 @@ if not memorystats then memorystats={} memorystats.cache=function(a)end memoryst
         local InputService, HttpService, GuiService, RunService, Stats, CoreGui, TweenService, SoundService, Workspace, Players = cloneref(game:GetService("UserInputService")), cloneref(game:GetService("HttpService")), cloneref(game:GetService("GuiService")), cloneref(game:GetService("RunService")), cloneref(game:GetService("Stats")), gethui(), cloneref(game:GetService("TweenService")), cloneref(game:GetService("SoundService")), cloneref(game:GetService("Workspace")), cloneref(game:GetService("Players"))
         local Camera, lp, gui_offset = Workspace.CurrentCamera, Players.LocalPlayer, GuiService:GetGuiInset().Y
         local mouse = lp:GetMouse()
-        local LucideIcons = loadstring(game:HttpGet("https://raw.githubusercontent.com/obfhub/lib/refs/heads/main/lucideicons"))()
+        local LucideIcons = loadstring(game:HttpGet("https://raw.githubusercontent.com/obfhub/devteam/main/lucideicons"))()
         -- Mobile detection
         local isMobile = InputService.TouchEnabled and not InputService.KeyboardEnabled
         local HEARTBEAT_INTERVAL = 300
