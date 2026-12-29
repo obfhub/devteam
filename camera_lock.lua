@@ -32,6 +32,7 @@ local Config = {
 	Lead = true,
 	ProjectileSpeed = 900, -- fallback; update from the active weapon if desired
 	Drag = 0.5, -- fallback
+	ScopedFOVThreshold = 50,
 	AimPart = "Head",
 	TargetPlayers = true,
 	TargetBots = true,
@@ -53,16 +54,22 @@ end
 local function currentWeaponKey()
 	local character = LocalPlayer.Character
 	local tool = character and character:FindFirstChildWhichIsA("Tool")
+	local weaponKey = "unarmed"
 	if not tool then
-		return "unarmed"
-	end
-	for _, attribute in ipairs({ "uid", "UID", "Id", "id" }) do
-		local value = tool:GetAttribute(attribute)
-		if value ~= nil then
-			return tostring(value)
+		weaponKey = "unarmed"
+	else
+		weaponKey = tool.Name
+		for _, attribute in ipairs({ "uid", "UID", "Id", "id" }) do
+			local value = tool:GetAttribute(attribute)
+			if value ~= nil then
+				weaponKey = tostring(value)
+				break
+			end
 		end
 	end
-	return tool.Name
+	local camera = Workspace.CurrentCamera
+	local scopeMode = camera and camera.FieldOfView < Config.ScopedFOVThreshold and "scoped" or "unscoped"
+	return weaponKey .. "|" .. scopeMode
 end
 
 -- Observe the same zeroAngle(speed, drag, ...) call the game makes when it
@@ -286,7 +293,7 @@ if type(previousController) == "table" then
 	end
 end
 
-local Controller = { Revision = 9 }
+local Controller = { Revision = 10 }
 local bindName = "StandalonePredictiveCameraLock"
 local lastStatus = "disabled"
 local lastStatusPrint = 0
