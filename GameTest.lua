@@ -83,7 +83,7 @@ local distances = drawing.Distances
 local weapons = drawing.Weapons
 local inventory = drawing.Inventory
 local lootConfig = {
-    Enabled = false, MaxDistance = 150, ShowDistance = true, ShowIcons = true, ReduceOverlap = true,
+    Enabled = false, MaxDistance = 150, ShowDistance = true, ShowIcons = true,
     Categories = {Weapons = true, Ammo = true, Gear = true, Attachments = true, Medical = true, Throwables = true, Other = true},
 }
 local supplyCrates = {Enabled = true, MaxDistance = 1500}
@@ -577,14 +577,10 @@ local lootFolder, lootAddedConnection, lootRemovedConnection, lootGui, lastLootC
 local crateFolder, crateAddedConnection, crateRemovedConnection
 local trackedLoot = {}
 local nearbyLoot = {}
-local lootScreenCells = {}
-local occupiedLootCells = {}
 local nextLootRefresh = 0
 local lootTrackOrder = 0
 local LOOT_REFRESH_INTERVAL = 0.1
 local STUDS_PER_METER = 3.5714285714
-local LOOT_CELL_SIZE = 64
-local LOOT_LABEL_RETURN_DELAY = 0.16
 local LOOT_CARD_HEIGHT = 24
 local LOOT_CARD_PADDING = 6
 local LOOT_ICON_WIDTH = 18
@@ -936,7 +932,7 @@ local function refreshLootEntries(cameraPosition, now)
             local bounds = lootTextService:GetTextSize(plainName, LOOT_TEXT_SIZE, LOOT_FONT, Vector2.new(1000, LOOT_CARD_HEIGHT))
             entry.NameWidth = math.clamp(math.ceil(bounds.X) + 1, 1, LOOT_NAME_LIMIT)
         end
-        entry.OverlapPriority = entry.Visible and distanceSquared * 0.9 or distanceSquared
+        entry.DistanceSquared = distanceSquared
         entry.Distance = (isCrate or lootConfig.ShowDistance) and math.floor(math.sqrt(distanceSquared) / STUDS_PER_METER) or nil
         entry.HeightOffset = Vector3.new(0, root.Size.Y * 0.5 + 0.15, 0)
         entry.TextInset = lootConfig.ShowIcons and LOOT_ICON_SLOT or LOOT_CARD_PADDING
@@ -945,55 +941,9 @@ local function refreshLootEntries(cameraPosition, now)
     end
     table.sort(nearbyLoot, function(left, right)
         if left.IsCrate ~= right.IsCrate then return left.IsCrate == true end
-        if left.OverlapPriority == right.OverlapPriority then return left.Order < right.Order end
-        return left.OverlapPriority < right.OverlapPriority
+        if left.DistanceSquared == right.DistanceSquared then return left.Order < right.Order end
+        return left.DistanceSquared < right.DistanceSquared
     end)
-end
-
-local function clearLootScreenCells()
-    for _, bucket in ipairs(occupiedLootCells) do table.clear(bucket) end
-    table.clear(occupiedLootCells)
-end
-
-local function reserveLootLabel(entry, x, y, stride, now)
-    if entry.OverlapHiddenUntil and now < entry.OverlapHiddenUntil then return false end
-    local half = entry.CardWidth * 0.5
-    local left, right, top, bottom = x - half, x + half, y - LOOT_CARD_HEIGHT, y
-    local clearance = entry.Visible and -3 or 4
-    local padding = math.max(0, clearance)
-    local firstColumn = math.floor((left - padding) / LOOT_CELL_SIZE)
-    local lastColumn = math.floor((right + padding) / LOOT_CELL_SIZE)
-    local firstRow = math.floor((top - padding) / LOOT_CELL_SIZE)
-    local lastRow = math.floor((bottom + padding) / LOOT_CELL_SIZE)
-    for row = firstRow, lastRow do
-        for column = firstColumn, lastColumn do
-            local bucket = lootScreenCells[row * stride + column]
-            if not bucket then continue end
-            for _, other in ipairs(bucket) do
-                if left < other.OverlapRight + clearance and right > other.OverlapLeft - clearance
-                    and top < other.OverlapBottom + clearance and bottom > other.OverlapTop - clearance then
-                    entry.OverlapHiddenUntil = now + LOOT_LABEL_RETURN_DELAY
-                    return false
-                end
-            end
-        end
-    end
-
-    entry.OverlapHiddenUntil = nil
-    entry.OverlapLeft, entry.OverlapRight, entry.OverlapTop, entry.OverlapBottom = left, right, top, bottom
-    for row = math.floor(top / LOOT_CELL_SIZE), math.floor(bottom / LOOT_CELL_SIZE) do
-        for column = math.floor(left / LOOT_CELL_SIZE), math.floor(right / LOOT_CELL_SIZE) do
-            local key = row * stride + column
-            local bucket = lootScreenCells[key]
-            if not bucket then
-                bucket = {}
-                lootScreenCells[key] = bucket
-            end
-            if #bucket == 0 then table.insert(occupiedLootCells, bucket) end
-            table.insert(bucket, entry)
-        end
-    end
-    return true
 end
 
 local function createLootLabel(entry)
@@ -1022,13 +972,12 @@ local function createLootLabel(entry)
     })
 end
 
-local function drawLoot(entry, camera, stride, now)
+local function drawLoot(entry, camera, now)
     local root = entry.Root
     if not root.Parent then hideLoot(entry); return end
     local screen, onScreen = camera:WorldToScreenPoint(root.Position + entry.HeightOffset)
     if not onScreen or screen.Z <= 0 then hideLoot(entry); return end
     local x, y = math.round(screen.X), math.round(screen.Y)
-    if stride and not reserveLootLabel(entry, x, y, stride, now) then hideLoot(entry); return end
     if not entry.Label then createLootLabel(entry) end
 
     if entry.X ~= x or entry.Y ~= y then
@@ -1069,7 +1018,6 @@ local function setWorldMarkersEnabled(settings, enabled)
     nextLootRefresh = 0
     if lootGui then lootGui.Enabled = lootConfig.Enabled or supplyCrates.Enabled end
     if not enabled then
-        clearLootScreenCells()
         local isCrateToggle = settings == supplyCrates
         for _, entry in pairs(trackedLoot) do
             if (entry.IsCrate == true) == isCrateToggle then hideLoot(entry) end
@@ -1550,12 +1498,7 @@ Library:Connection(RunService2.RenderStepped, function()
         nextLootRefresh = now + LOOT_REFRESH_INTERVAL
         refreshLootEntries(camera.CFrame.Position, now)
     end
-    clearLootScreenCells()
-    local stride
-    if lootConfig.ReduceOverlap then
-        stride = math.ceil(camera.ViewportSize.X / LOOT_CELL_SIZE) + 16
-    end
-    for _, entry in ipairs(nearbyLoot) do drawLoot(entry, camera, stride, now) end
+    for _, entry in ipairs(nearbyLoot) do drawLoot(entry, camera, now) end
     if #previewCandidates > 0 or next(activePreviews) then refreshLootPreviews(now) end
 end)
 
@@ -1724,8 +1667,6 @@ LootSection:Toggle({ Name = "Show Loot Distance", Flag = "GameTest_LootShowDista
     Callback = function(value) lootConfig.ShowDistance = value; nextLootRefresh = 0 end })
 LootSection:Toggle({ Name = "Show Loot Icons", Flag = "GameTest_LootIcons", Default = true,
     Callback = function(value) lootConfig.ShowIcons = value; nextLootRefresh = 0 end })
-LootSection:Toggle({ Name = "Reduce Overlap", Flag = "GameTest_LootReduceOverlap", Default = true,
-    Callback = function(value) lootConfig.ReduceOverlap = value end })
 for _, category in ipairs({"Weapons", "Ammo", "Gear", "Attachments", "Medical", "Throwables", "Other"}) do
     local name = category
     LootFilters:Toggle({ Name = name, Flag = "GameTest_Loot_" .. name, Default = true,
