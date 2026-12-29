@@ -16,6 +16,8 @@
 	hook. The UI toggle disables redirects and future ViewStream holds, but
 	cannot remove installed hooks; rejoin before switching to another version.
 
+	Revision 8 keeps Head at 50m or closer and offers Random/Closest
+	visible body-part targeting beyond 50m.
 	Revision 7 picks the visible aim part nearest the crosshair center;
 	distance only breaks equal-angle ties. The menu uses this selector
 	to tint the selected target's existing ESP.
@@ -44,6 +46,8 @@ local Config = {
 	-- Target selection (cone around the real crosshair, full angle in degrees)
 	FOV = 20,                -- target must be within FOV/2 of the crosshair
 	AimPart = "Head", -- favor headshots; spread and intervening parts can still change the hit zone
+	HitPartMode = "Head", -- Head, Random or Closest; the latter two only apply beyond 50m
+	HitPartThresholdStuds = 50 * 3.5714285714, -- match the ESP's studs-to-metres conversion
 	Lead = true,             -- lead moving targets by flight time
 	MaxDistance = 2500,
 
@@ -536,6 +540,46 @@ local function pathBlocked(origin, aimPoint, target)
 	return false
 end
 
+-- Use the game's actual damageable body-part names, not accessories or root parts.
+local bodyPartNames = { "Head", "Torso", "Left Arm", "Right Arm", "Left Leg", "Right Leg" }
+
+local function chooseHitPart(target, head, camPos, camLook, muzzleOrigin)
+	if Config.HitPartMode == "Head"
+		or (head.Position - camPos).Magnitude <= Config.HitPartThresholdStuds then
+		return head
+	end
+
+	local visible = {}
+	local best, bestDot, bestDist = nil, nil, nil
+	local minDot = math.cos(math.rad(Config.FOV * 0.5))
+	for _, name in ipairs(bodyPartNames) do
+		local part = target.FindFirstChild(target, name)
+		if part and part.IsA(part, "BasePart") then
+			local delta = part.Position - camPos
+			local dist = delta.Magnitude
+			if dist > 1 then
+				local alignment = dot(delta, camLook) / dist
+				if alignment >= minDot
+					and not pathBlocked(camPos, part.Position, target)
+					and not pathBlocked(muzzleOrigin, part.Position, target) then
+					visible[#visible + 1] = part
+					if not bestDot or alignment > bestDot
+						or (alignment == bestDot and dist < bestDist) then
+						best, bestDot, bestDist = part, alignment, dist
+					end
+				end
+			end
+		end
+	end
+	if #visible == 0 then
+		return head
+	end
+	if Config.HitPartMode == "Random" then
+		return visible[math.random(1, #visible)]
+	end
+	return best
+end
+
 local function findTarget(camPos, look)
 	local live = Workspace.FindFirstChild(Workspace, "Live")
 	if not live then
@@ -592,12 +636,13 @@ local function computeRedirect(payload, camPos, camLook)
 	if not target then
 		return nil, "no target"
 	end
-	local part = getAimPart(target)
-	if not part then
-		return nil, "no aim part"
+	local head = target.FindFirstChild(target, "Head")
+	if not head or not head.IsA(head, "BasePart") then
+		return nil, "no head"
 	end
 
 	local origin = payload.origin
+	local part = chooseHitPart(target, head, camPos, camLook, origin)
 	local speed, drag = State.LastSpeed, State.LastDrag
 	local freshParams = (os.clock() - State.LastParamsAt) < 0.1
 	if type(speed) ~= "number" then
@@ -723,6 +768,8 @@ local function computeRedirect(payload, camPos, camLook)
 	return {
 		target = target,
 		name = target.Name,
+		partName = part.Name,
+		hitPartMode = (head.Position - camPos).Magnitude <= Config.HitPartThresholdStuds and "Head (<=50m)" or Config.HitPartMode,
 		newDir = newDir,
 		lookDir = lookDir,
 		speed = speed,
@@ -1135,8 +1182,8 @@ local function handleWeaponFire(method, args)
 			end
 		end
 		dbg("redirect", string.format(
-			"#%d -> %s (%s) speed=%.2f drag=%.4f zero=%.3fdeg(%s) hold=%.3fdeg resid=%.4f | turn=%.2f deg parallax=%.2f cameraCorrection=%.2f cameraDerived=%s practiceNoView=%s | view produced=%d held=%d shots=%d sent=%d | origin=%s dir=%s look=%s",
-			State.Redirects, info.name, uid, info.speed, info.drag,
+			"#%d -> %s part=%s mode=%s (%s) speed=%.2f drag=%.4f zero=%.3fdeg(%s) hold=%.3fdeg resid=%.4f | turn=%.2f deg parallax=%.2f cameraCorrection=%.2f cameraDerived=%s practiceNoView=%s | view produced=%d held=%d shots=%d sent=%d | origin=%s dir=%s look=%s",
+			State.Redirects, info.name, info.partName, info.hitPartMode, uid, info.speed, info.drag,
 			math.deg(info.zero), info.zeroOk and "live" or (info.freshParams and "miss" or "stale"),
 			math.deg(math.acos(math.clamp(dot(unit(info.lookDir), unit(info.newDir)), -1, 1))),
 			resid, turn, info.parallax, info.correction, tostring(info.cameraDerived), tostring(info.practiceNoView), State.ViewProduced, State.ViewHeld, State.ViewShotProduced, State.ViewSent,
@@ -1324,7 +1371,7 @@ if DEBUG then
 		tostring(Config.RewriteLook), tostring(Config.RewriteViewStream), tostring(Config.TestMiss)))
 end
 
-local Controller = {Revision = 7}
+local Controller = {Revision = 8}
 
 function Controller:SetEnabled(enabled)
 	if enabled and (not Ballistics or not raw.pelletDirs or not ViewStream
@@ -1339,6 +1386,13 @@ end
 
 function Controller:SetFOV(degrees)
 	Config.FOV = math.clamp(tonumber(degrees) or Config.FOV, 2, 90)
+end
+
+function Controller:SetHitPartMode(mode)
+	if mode ~= "Head" and mode ~= "Random" and mode ~= "Closest" then
+		error("invalid Hit Part mode")
+	end
+	Config.HitPartMode = mode
 end
 
 function Controller:SetLead(enabled)
