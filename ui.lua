@@ -2800,21 +2800,45 @@ end
         local function cfgB(default,...) local v=cfg(...); if v==nil then return default end; return v end
         local PANEL_H=isMobile and 180 or 220; local vpRotation=0
         local container=Library:Create("Frame",{Parent=section.Items.Elements;Name="\0";Size=dim2(1,0,0,PANEL_H);BackgroundTransparency=1;BorderSizePixel=0;ClipsDescendants=false})
+        local function previewVisible()
+            local ancestor = container
+            while ancestor do
+                if ancestor:IsA("GuiObject") and not ancestor.Visible then return false end
+                if ancestor:IsA("ScreenGui") then return ancestor.Enabled end
+                ancestor = ancestor.Parent
+            end
+            return false
+        end
         local viewport=Instance.new("ViewportFrame"); viewport.Size=UDim2.new(1,0,1,-20); viewport.Position=UDim2.new(0,0,0,-7)
         viewport.BackgroundColor3=rgb(20,23,21); viewport.BackgroundTransparency=0; viewport.BorderSizePixel=0
         viewport.LightDirection=Vector3.new(-1,-1,-1); viewport.Ambient=Color3.fromRGB(120,120,120)
         viewport.LightColor=Color3.fromRGB(255,255,255); viewport.ZIndex=1; viewport.Parent=container
         local vpCamera=Instance.new("Camera"); vpCamera.FieldOfView=70; vpCamera.CameraType=Enum.CameraType.Track
-        vpCamera.CFrame=CFrame.new(0,0,0); vpCamera.Focus=CFrame.new(0,0,0); vpCamera.Parent=Workspace; viewport.CurrentCamera=vpCamera
+        vpCamera.CFrame=CFrame.new(0,0,0); vpCamera.Focus=CFrame.new(0,0,0); vpCamera.Parent=viewport; viewport.CurrentCamera=vpCamera
         local vpChar=nil; local vpHRP=nil; local vpHighlight=nil
         local function cloneChar(c)
             pcall(function()
+                c:WaitForChild("HumanoidRootPart",5)
+                if not container.Parent or c ~= lp.Character then return end
                 if vpChar then vpChar:Destroy() end; vpChar=nil; vpHRP=nil; vpHighlight=nil
-                c:WaitForChild("HumanoidRootPart",5); c.Archivable=true
+                c.Archivable=true
                 local clone=c:Clone(); if not clone then return end
                 pcall(function() clone.Animate:Destroy() end)
                 clone:SetPrimaryPartCFrame(CFrame.new(Vector3.new(0,0,0)))
                 clone.Parent=viewport; vpCamera.CameraSubject=clone; vpChar=clone; vpHRP=clone:FindFirstChild("HumanoidRootPart")
+                local minY, maxY = math.huge, -math.huge
+                for _, part in clone:GetDescendants() do
+                    if part:IsA("BasePart") and part.Transparency < 1 then
+                        local half = part.Size.Y / 2
+                        minY = math.min(minY, part.Position.Y - half)
+                        maxY = math.max(maxY, part.Position.Y + half)
+                    end
+                end
+                if minY ~= math.huge then
+                    local centerY = (minY + maxY) / 2
+                    local distance = math.clamp((maxY - minY) * 1.15, 4, 14)
+                    vpCamera.CFrame = CFrame.new(vec3(0, centerY, distance), vec3(0, centerY, 0))
+                end
                 local hl=Instance.new("Highlight"); hl.FillColor=ESP.Drawing.Chams.FillRGB or rgb(255,0,242)
                 hl.OutlineColor=ESP.Drawing.Chams.OutlineRGB or rgb(255,0,242); hl.FillTransparency=1; hl.OutlineTransparency=0
                 hl.DepthMode=Enum.HighlightDepthMode.AlwaysOnTop; hl.Enabled=ESP.Drawing.Chams.Enabled; hl.Parent=clone; vpHighlight=hl
@@ -2825,7 +2849,7 @@ end
             if char then if not lp.CharacterAppearanceLoaded then lp.CharacterAppearanceLoaded:Wait() end; cloneChar(char)
             else local c = lp.CharacterAdded:Wait(); lp.CharacterAppearanceLoaded:Wait(); cloneChar(c) end
         end)
-        lp.CharacterAdded:Connect(function(char) lp.CharacterAppearanceLoaded:Wait(); cloneChar(char) end)
+        Library:Connection(lp.CharacterAdded, function(char) lp.CharacterAppearanceLoaded:Wait(); cloneChar(char) end)
         local overlay=Library:Create("Frame",{Parent=container;Position=dim2(0,0,0,-7);Size=dim2(1,0,1,-20);BackgroundTransparency=1;BorderSizePixel=0;ClipsDescendants=false;ZIndex=3})
         do
             local sf=Library:Create("Frame",{Parent=overlay;Size=dim2(1,0,1,0);BackgroundTransparency=1;BorderSizePixel=0;ZIndex=1})
@@ -2837,7 +2861,7 @@ end
             end
             local pst=0
             Library:Connection(RunService.RenderStepped,function(dt)
-                if not sf or not sf.Parent then return end
+                if not previewVisible() then return end
                 pst+=dt; local abs=sf.AbsoluteSize; if abs.X<=0 or abs.Y<=0 then return end
                 for _,s in pstars do
                     local p=s.dot.Position; local nx=p.X.Scale+(s.speed*dt)/abs.X; local ny=p.Y.Scale+(s.speed*dt)/abs.Y
@@ -2867,25 +2891,15 @@ end
         local flag1=Library:Create("TextLabel",{Parent=overlay;AnchorPoint=vec2(0,0.5);Size=dim2(0,80,0,12);BackgroundTransparency=1;Font=Enum.Font.GothamMedium;TextSize=10;TextColor3=rgb(255,255,255);TextXAlignment=Enum.TextXAlignment.Left;TextStrokeTransparency=0.5;TextStrokeColor3=rgb(0,0,0);Text="★ Admin";ZIndex=7;Visible=false})
         local rotAngle=-45; local lastTickV=tick()
         Library:Connection(RunService.RenderStepped, function(dt)
-            if not container or not container.Parent then return end
+            if not previewVisible() then
+                lastTickV = tick()
+                return
+            end
             if vpChar and vpHRP and vpChar.Parent then
-                vpRotation = vpRotation + 0.5
+                vpRotation = (vpRotation + dt * 30) % 360
                 pcall(function()
                     vpChar:SetPrimaryPartCFrame(CFrame.new(0, 0, 0) * CFrame.Angles(0, math.rad(vpRotation), 0))
                 end)
-                local minY, maxY = math.huge, -math.huge
-                for _, p in vpChar:GetDescendants() do
-                    if p:IsA("BasePart") and p.Transparency < 1 then
-                        local half = p.Size.Y / 2
-                        if p.Position.Y - half < minY then minY = p.Position.Y - half end
-                        if p.Position.Y + half > maxY then maxY = p.Position.Y + half end
-                    end
-                end
-                if minY ~= math.huge then
-                    local centerY = (minY + maxY) / 2
-                    local dist    = math.clamp((maxY - minY) * 1.15, 4, 14)
-                    vpCamera.CFrame = CFrame.new(Vector3.new(0, centerY, dist), Vector3.new(0, centerY, 0))
-                end
             end
             do
                 local ovW=overlay.AbsoluteSize.X; local ovH=overlay.AbsoluteSize.Y
