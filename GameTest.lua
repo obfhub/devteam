@@ -1807,7 +1807,7 @@ local aimController
 local aimToggle
 local aimSettings = {FOV = 20, HitPartMode = "Head", Lead = true, Players = true, Bots = true, TeamCheck = false, ShowFOV = true, ShowTarget = false, PracticeNoViewTest = false}
 -- Pin the controller revision so the menu cannot fetch an older cached main-branch file.
-local AIM_SOURCE = "https://raw.githubusercontent.com/obfhub/devteam/dcf03ee/silent_aim_v4.lua"
+local AIM_SOURCE = "https://raw.githubusercontent.com/obfhub/devteam/33ec8d3/silent_aim_v4.lua"
 local recoilController
 local recoilToggle
 local RECOIL_SOURCE = "https://raw.githubusercontent.com/obfhub/devteam/refs/heads/main/no_recoil.lua"
@@ -1887,8 +1887,8 @@ local function setAimEnabled(enabled)
                 "[ObfHub] silent_aim_v4.lua did not return a controller")
             assert(type(controller.SetTeamCheck) == "function",
                 "[ObfHub] An older Silent Aim controller is installed in this client session; rejoin to use Team Check")
-            assert(controller.Revision == 9 and type(controller.SetHitPartMode) == "function",
-                "[ObfHub] An older Silent Aim controller is installed in this client session; rejoin for revision 9")
+            assert(controller.Revision == 10 and type(controller.SetHitPartMode) == "function",
+                "[ObfHub] An older Silent Aim controller is installed in this client session; rejoin for revision 10")
             aimController = controller
         end
         aimController:SetFOV(aimSettings.FOV)
