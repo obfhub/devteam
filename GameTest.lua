@@ -1110,8 +1110,48 @@ Library:Connection(RunService2.RenderStepped, function(dt)
     for _, entry in pairs(trackedLoot) do updateLoot(entry, camera, cameraPosition, now) end
 end)
 
+-- Keep the combat code separate from the ESP/menu implementation. It installs
+-- its hooks only on first enable and returns a controller for later UI changes.
+local aimController
+local aimToggle
+local aimSettings = {FOV = 20, Lead = true, Players = true, Bots = true}
+local AIM_SOURCE = "https://raw.githubusercontent.com/obfhub/devteam/refs/heads/main/silent_aim_v4.lua"
+
+local function setAimEnabled(enabled)
+    if not enabled then
+        if aimController then aimController:SetEnabled(false) end
+        return
+    end
+    local ok, err = pcall(function()
+        if not aimController then
+            local source = game:HttpGet(AIM_SOURCE)
+            local chunk, compileError = compile(source)
+            assert(chunk, "[ObfHub] Failed to compile silent_aim_v4.lua: " .. tostring(compileError))
+            local controller = chunk()
+            assert(type(controller) == "table" and type(controller.SetEnabled) == "function",
+                "[ObfHub] silent_aim_v4.lua did not return a controller")
+            aimController = controller
+        end
+        aimController:SetFOV(aimSettings.FOV)
+        aimController:SetLead(aimSettings.Lead)
+        aimController:SetTargetPlayers(aimSettings.Players)
+        aimController:SetTargetBots(aimSettings.Bots)
+        aimController:SetEnabled(true)
+    end)
+    if not ok then
+        if aimController then aimController:SetEnabled(false) end
+        warn("[ObfHub] Silent Aim could not start: " .. tostring(err))
+        Library.Notifications:Create({Name = "Silent Aim failed to load; rejoin if another version is installed.", LifeTime = 5})
+        if aimToggle then
+            aimToggle.Enabled = false
+            aimToggle.Set(false)
+        end
+    end
+end
+
 local unloadLibrary = Library.Unload
 function Library:Unload()
+    setAimEnabled(false)
     bindLive(nil)
     bindLoot(nil)
     if lootGui then lootGui:Destroy(); lootGui = nil end
@@ -1128,6 +1168,7 @@ local Window = Library:Window({ Prefix = "Obf", Suffix = "Hub" })
 local Tabs = {
     Visuals = Window:Tab({ Name = "Visuals", Icon = "cog" }),
     Loot = Window:Tab({ Name = "Loot", Icon = "package" }),
+    Combat = Window:Tab({ Name = "Combat", Icon = "crosshair" }),
 }
 
 local Section  = Tabs.Visuals:Section({ Name = "Players",     Side = "Left"  })
@@ -1189,6 +1230,32 @@ for _, category in ipairs({"Weapons", "Ammo", "Gear", "Attachments", "Medical", 
     LootFilters:Toggle({ Name = name, Flag = "GameTest_Loot_" .. name, Default = true,
         Callback = function(value) lootConfig.Categories[name] = value end })
 end
+
+-- Silent aim is off until explicitly enabled; settings may be adjusted first.
+local AimSection = Tabs.Combat:Section({Name = "Silent Aim", Side = "Left"})
+aimToggle = AimSection:Toggle({Name = "Enable Silent Aim", Flag = "GameTest_SilentAim",
+    Default = false, Risky = true, Callback = setAimEnabled})
+AimSection:Slider({Name = "Aim FOV", Flag = "GameTest_AimFOV", Min = 2, Max = 90,
+    Default = aimSettings.FOV, Decimal = 1, Suffix = "°",
+    Callback = function(value)
+        aimSettings.FOV = value
+        if aimController then aimController:SetFOV(value) end
+    end})
+AimSection:Toggle({Name = "Prediction", Flag = "GameTest_AimLead", Default = true,
+    Callback = function(value)
+        aimSettings.Lead = value
+        if aimController then aimController:SetLead(value) end
+    end})
+AimSection:Toggle({Name = "Target Players", Flag = "GameTest_AimPlayers", Default = true,
+    Callback = function(value)
+        aimSettings.Players = value
+        if aimController then aimController:SetTargetPlayers(value) end
+    end})
+AimSection:Toggle({Name = "Target Bots", Flag = "GameTest_AimBots", Default = true,
+    Callback = function(value)
+        aimSettings.Bots = value
+        if aimController then aimController:SetTargetBots(value) end
+    end})
 
 -- Config saving
 Library:Configs(Window)
