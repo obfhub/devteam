@@ -108,6 +108,11 @@ local styleVersion = 0
 local style = {Version = -1}
 local espGui
 local frame = {}
+local visibilityParams = RaycastParams.new()
+visibilityParams.FilterType = Enum.RaycastFilterType.Exclude
+visibilityParams.IgnoreWater = true
+local visibilityCamera, visibilityCharacter, visibilityLiveCharacter
+local VISIBILITY_INTERVAL = 0.12
 local rotationAngle = -45
 local FOV_SCALE = math.tan(math.rad(40))
 
@@ -125,6 +130,30 @@ local function refreshStyle()
         ColorSequenceKeypoint.new(0.5, healthbar.GradientRGB2),
         ColorSequenceKeypoint.new(1, healthbar.GradientRGB3),
     })
+end
+
+local function updateVisibilityFilter(camera)
+    local character = lplayer.Character
+    local liveCharacter = liveFolder and liveFolder:FindFirstChild(lplayer.Name)
+    if visibilityCamera == camera and visibilityCharacter == character and visibilityLiveCharacter == liveCharacter then return end
+    visibilityCamera, visibilityCharacter, visibilityLiveCharacter = camera, character, liveCharacter
+    local excluded = {camera}
+    if character then table.insert(excluded, character) end
+    if liveCharacter and liveCharacter ~= character then table.insert(excluded, liveCharacter) end
+    visibilityParams.FilterDescendantsInstances = excluded
+end
+
+local function clearLineTo(character, position)
+    local direction = position - frame.cameraPosition
+    if direction.Magnitude <= 0.001 then return true end
+    local hit = Workspace2:Raycast(frame.cameraPosition, direction, visibilityParams)
+    return hit == nil or hit.Instance:IsDescendantOf(character)
+end
+
+local function characterVisible(character, root)
+    if clearLineTo(character, root.Position) then return true end
+    local head = character:FindFirstChild("Head")
+    return head ~= nil and head ~= root and head:IsA("BasePart") and clearLineTo(character, head.Position)
 end
 
 local function getPlayerForCharacter(character)
@@ -765,7 +794,9 @@ function PlayerESP:ApplyStyle()
     e.Chams.Enabled = chams.Enabled
     e.Chams.FillColor = self.player and chams.FillRGB or BOT_CHAMS
     e.Chams.OutlineColor = self.player and chams.OutlineRGB or BOT_CHAMS
-    e.Chams.DepthMode = chams.VisibleCheck and Enum.HighlightDepthMode.Occluded or Enum.HighlightDepthMode.AlwaysOnTop
+    e.Chams.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    self.nextVisibilityCheck = 0
+    self.lastChamsVisible = nil
     self.healthFactor = nil
     self.healthAvailable = nil
     self.lastChamsAlpha = nil
@@ -883,6 +914,7 @@ end
 function PlayerESP:HideAll()
     if not self.visible then return end
     self.visible = false
+    self.nextVisibilityCheck = 0
     self.container.Visible = false
     self.elements.Chams.Enabled = false
 end
@@ -915,6 +947,18 @@ function PlayerESP:Step(root, screen, distance, health, maxHealth)
         if self.highlightCharacter ~= self.character then
             self.highlightCharacter = self.character
             e.Chams.Adornee = self.character
+        end
+        if chams.VisibleCheck and frame.now >= self.nextVisibilityCheck then
+            self.nextVisibilityCheck = frame.now + VISIBILITY_INTERVAL
+            self.lineVisible = characterVisible(self.character, root)
+        end
+        local isVisible = not chams.VisibleCheck or self.lineVisible == true
+        if self.lastChamsVisible ~= isVisible then
+            self.lastChamsVisible = isVisible
+            local fillColor = self.player and chams.FillRGB or BOT_CHAMS
+            local outlineColor = self.player and chams.OutlineRGB or BOT_CHAMS
+            e.Chams.FillColor = isVisible and fillColor or WHITE
+            e.Chams.OutlineColor = isVisible and outlineColor or WHITE
         end
         if self.lastChamsAlpha ~= frame.chamsAlpha then
             self.lastChamsAlpha = frame.chamsAlpha
@@ -1024,9 +1068,10 @@ Library:Connection(RunService2.RenderStepped, function(dt)
     frame.now = tick()
     frame.camera = camera
     frame.cameraPosition = camera.CFrame.Position
+    if ESP.Enabled and chams.Enabled and chams.VisibleCheck then updateVisibilityFilter(camera) end
     frame.projectionScale = camera.ViewportSize.Y * FOV_SCALE / (2 * math.tan(math.rad(camera.FieldOfView / 2)))
     frame.localTeam = ESP.TeamCheck and getTeam(lplayer.Character, lplayer) or nil
-    frame.chamsAlpha = chams.Thermal and math.max(0, math.atan(math.sin(frame.now * 2)) * 2 / math.pi) or 1
+    frame.chamsAlpha = chams.Thermal and math.max(0, math.atan(math.sin(frame.now * 2)) * 2 / math.pi) or (chams.VisibleCheck and 0.5 or 1)
     if boxes.Animate and ((boxes.Full.Enabled and boxes.Gradient) or (boxes.Filled.Enabled and boxes.GradientFill)) then
         rotationAngle += dt * boxes.RotationSpeed * math.cos(math.pi / 4 * frame.now - math.pi / 2)
     else
