@@ -1797,9 +1797,9 @@ end)
 -- its hooks only on first enable and returns a controller for later UI changes.
 local aimController
 local aimToggle
-local aimSettings = {FOV = 20, Lead = true, Players = true, Bots = true, TeamCheck = false, ShowFOV = true}
+local aimSettings = {FOV = 20, Lead = true, Players = true, Bots = true, TeamCheck = false, ShowFOV = true, PracticeNoViewTest = false}
 -- Pin the controller revision so the menu cannot fetch an older cached main-branch file.
-local AIM_SOURCE = "https://raw.githubusercontent.com/obfhub/devteam/65774aa/silent_aim_v4.lua"
+local AIM_SOURCE = "https://raw.githubusercontent.com/obfhub/devteam/cc53bff/silent_aim_v4.lua"
 local recoilController
 local recoilToggle
 local RECOIL_SOURCE = "https://raw.githubusercontent.com/obfhub/devteam/refs/heads/main/no_recoil.lua"
@@ -1861,8 +1861,8 @@ local function setAimEnabled(enabled)
                 "[ObfHub] silent_aim_v4.lua did not return a controller")
             assert(type(controller.SetTeamCheck) == "function",
                 "[ObfHub] An older Silent Aim controller is installed in this client session; rejoin to use Team Check")
-            assert(controller.Revision == 3,
-                "[ObfHub] An older Silent Aim controller is installed in this client session; rejoin for revision 3")
+            assert(controller.Revision == 4 and type(controller.SetPracticeNoViewTest) == "function",
+                "[ObfHub] An older Silent Aim controller is installed in this client session; rejoin for revision 4")
             aimController = controller
         end
         aimController:SetFOV(aimSettings.FOV)
@@ -1870,6 +1870,7 @@ local function setAimEnabled(enabled)
         aimController:SetTargetPlayers(aimSettings.Players)
         aimController:SetTargetBots(aimSettings.Bots)
         aimController:SetTeamCheck(aimSettings.TeamCheck)
+        aimController:SetPracticeNoViewTest(aimSettings.PracticeNoViewTest)
         aimController:SetEnabled(true)
     end)
     if not ok then
@@ -2056,6 +2057,12 @@ AimSection:Toggle({Name = "Team Check", Flag = "GameTest_AimTeamCheck", Default 
     Callback = function(value)
         aimSettings.TeamCheck = value
         if aimController then aimController:SetTeamCheck(value) end
+    end})
+AimSection:Toggle({Name = "Practice Test (No ViewStream)", Flag = "GameTest_AimPracticeNoViewTest",
+    Default = false, Risky = true,
+    Callback = function(value)
+        aimSettings.PracticeNoViewTest = value
+        if aimController then aimController:SetPracticeNoViewTest(value) end
     end})
 AimSection:Toggle({Name = "Prediction", Flag = "GameTest_AimLead", Default = true,
     Callback = function(value)
