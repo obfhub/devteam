@@ -11,6 +11,7 @@
 		local lock = loadstring(source)()
 		lock:SetEnabled(true)
 		lock:SetEnabled(false)
+		E also toggles the lock by default.
 ]]
 
 local Players = game:GetService("Players")
@@ -23,6 +24,7 @@ local LocalPlayer = Players.LocalPlayer
 
 local Config = {
 	Enabled = false,
+	ToggleKey = Enum.KeyCode.E,
 	FOV = 90, -- full cone angle; candidates up to 45 degrees from center
 	MaxDistance = 2500,
 	Smoothness = 18, -- exponential follow rate, higher is faster
@@ -38,12 +40,41 @@ local Config = {
 }
 
 local Ballistics
+local weaponBallistics = {}
 do
 	local ok, mod = pcall(function()
 		return require(ReplicatedStorage.RELOCATED_MODULES.Systems.Gameplay.WeaponSystem.SystemPackage.Ballistics)
 	end)
 	if ok and type(mod) == "table" then
 		Ballistics = mod
+	end
+end
+
+local function currentWeaponKey()
+	local character = LocalPlayer.Character
+	local tool = character and character:FindFirstChildWhichIsA("Tool")
+	if not tool then
+		return "unarmed"
+	end
+	for _, attribute in ipairs({ "uid", "UID", "Id", "id" }) do
+		local value = tool:GetAttribute(attribute)
+		if value ~= nil then
+			return tostring(value)
+		end
+	end
+	return tool.Name
+end
+
+-- Observe the same zeroAngle(speed, drag, ...) call the game makes when it
+-- prepares a shot. Keep a separate speed/drag pair for each equipped weapon.
+if Ballistics and type(Ballistics.zeroAngle) == "function" then
+	local originalZeroAngle = Ballistics.zeroAngle
+	Ballistics.zeroAngle = function(speed, drag, ...)
+		if type(speed) == "number" and type(drag) == "number" then
+			local params = { speed = speed, drag = drag }
+			weaponBallistics[currentWeaponKey()] = params
+		end
+		return originalZeroAngle(speed, drag, ...)
 	end
 end
 
@@ -77,8 +108,9 @@ local function hasClearPath(origin, point, target)
 end
 
 local function flightTime(distance)
-	local speed = math.max(tonumber(Config.ProjectileSpeed) or 900, 1)
-	local drag = math.max(tonumber(Config.Drag) or 0, 0)
+	local params = weaponBallistics[currentWeaponKey()]
+	local speed = math.max(tonumber(params and params.speed) or Config.ProjectileSpeed, 1)
+	local drag = math.max(tonumber(params and params.drag) or Config.Drag, 0)
 	if Ballistics and type(Ballistics.timeFor) == "function" then
 		local ok, time = pcall(Ballistics.timeFor, speed, drag, distance)
 		if ok and type(time) == "number" and time > 0 then
@@ -171,7 +203,7 @@ local function selectTarget(camera, preferredCharacter)
 	return nil, "all candidates are blocked"
 end
 
-local Controller = { Revision = 5 }
+local Controller = { Revision = 6 }
 local bindName = "StandalonePredictiveCameraLock"
 local lastStatus = "disabled"
 local lastStatusPrint = 0
@@ -226,8 +258,13 @@ function Controller:SetEnabled(enabled)
 			if Config.Lead then
 				local root = selected.Character:FindFirstChild("HumanoidRootPart")
 				local velocity = root and root.AssemblyLinearVelocity or Vector3.zero
-				local time = flightTime((aimPoint - origin).Magnitude)
-				aimPoint += velocity * time
+				if velocity.Magnitude < 1 then
+					velocity = Vector3.zero
+				end
+				for _ = 1, 4 do
+					local time = flightTime((aimPoint - origin).Magnitude)
+					aimPoint = part.Position + velocity * time
+				end
 			end
 
 			local mouseMove = mousemoverel
@@ -265,6 +302,12 @@ function Controller:GetStatus()
 	return lastStatus
 end
 
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if not gameProcessed and input.KeyCode == Config.ToggleKey then
+		Controller:SetEnabled(not Config.Enabled)
+	end
+end)
+
 function Controller:GetSelectedTarget()
 	local camera = Workspace.CurrentCamera
 	if not camera then
@@ -296,6 +339,12 @@ function Controller:SetProjectile(speed, drag)
 	end
 	if type(drag) == "number" and drag >= 0 then
 		Config.Drag = drag
+	end
+end
+
+function Controller:SetToggleKey(keyCode)
+	if typeof(keyCode) == "EnumItem" and keyCode.EnumType == Enum.KeyCode then
+		Config.ToggleKey = keyCode
 	end
 end
 
