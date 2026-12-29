@@ -575,15 +575,18 @@ local lootFolder, lootAddedConnection, lootRemovedConnection, lootGui
 local trackedLoot = {}
 local lootElapsed = 0
 local LOOT_HELPERS = {LootGlow = true, LootHighlight = true}
-local LOOT_CATEGORY_ICONS = {
-    Weapons = "rbxassetid://134242818164054",
-    Ammo = "rbxassetid://81973586053257",
-    Gear = "rbxassetid://110987169760162",
-    Attachments = "rbxassetid://135684703553372",
-    Medical = "rbxassetid://129352925579546",
-    Throwables = "rbxassetid://139223800924636",
-    Other = "rbxassetid://97261141732706",
-}
+local MAX_LOOT_PREVIEWS = 24
+local MAX_NEW_LOOT_PREVIEWS = 4
+local LOOT_ICON_SIZE = UDim2.fromOffset(28, 28)
+local LOOT_ICON_POSITION = UDim2.new(0.5, 0, 0, 0)
+local LOOT_ICON_ANCHOR = Vector2.new(0.5, 1)
+local PREVIEW_FOV = 35
+local PREVIEW_VIEW = Vector3.new(1, 0.75, 1).Unit
+local PREVIEW_LIGHT = Vector3.new(-1, -1, -1)
+local PREVIEW_AMBIENT = Color3.fromRGB(185, 185, 185)
+local previewCandidates = {}
+local activePreviews = {}
+local previewPass = 0
 local inventoryLootIcons = {}
 local lootIconRevision = 0
 local nextLootIconScan = 0
@@ -663,27 +666,111 @@ local function refreshInventoryLootIcons(now)
     if changed then lootIconRevision += 1 end
 end
 
-local function updateLootIcon(entry)
+local function updateLootImage(entry)
     local icon = entry.Icon
     if not lootConfig.ShowIcons then
         if icon and icon.Visible then icon.Visible = false end
-        return
+        return false
+    end
+    if entry.IconRevision ~= lootIconRevision then
+        entry.Artwork = inventoryLootIcons[lootIconNames[lootIconKey(entry.Name)]]
+        entry.IconRevision = lootIconRevision
+    end
+    local artwork = entry.Artwork
+    if not artwork then
+        if icon and icon.Visible then icon.Visible = false end
+        return false
     end
     if not icon then
         icon = create("ImageLabel", {
-            Parent = entry.Label, AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 0, 0),
-            Size = UDim2.fromOffset(24, 24), BackgroundTransparency = 1, ScaleType = Enum.ScaleType.Fit,
+            Parent = entry.Label, AnchorPoint = LOOT_ICON_ANCHOR, Position = LOOT_ICON_POSITION,
+            Size = LOOT_ICON_SIZE, BackgroundTransparency = 1, ScaleType = Enum.ScaleType.Fit,
         })
         entry.Icon = icon
     end
-    if entry.IconRevision ~= lootIconRevision then
-        local learned = inventoryLootIcons[lootIconNames[lootIconKey(entry.Name)]]
-        icon.Image = learned and learned.Image or LOOT_CATEGORY_ICONS[entry.Category]
-        icon.ImageRectOffset = learned and learned.Offset or Vector2.zero
-        icon.ImageRectSize = learned and learned.Size or Vector2.zero
-        entry.IconRevision = lootIconRevision
+    if entry.AppliedArtwork ~= artwork then
+        icon.Image = artwork.Image
+        icon.ImageRectOffset = artwork.Offset
+        icon.ImageRectSize = artwork.Size
+        entry.AppliedArtwork = artwork
     end
     if not icon.Visible then icon.Visible = true end
+    return true
+end
+
+local function destroyLootPreview(entry)
+    if not entry.Preview then return end
+    entry.Preview:Destroy()
+    entry.Preview = nil
+    activePreviews[entry] = nil
+end
+
+local function createLootPreview(entry)
+    local replica = Instance.new("Model")
+    local pivot = entry.Model:GetPivot()
+    for _, part in ipairs(entry.Model:GetDescendants()) do
+        if not part:IsA("BasePart") or part.Transparency >= 1 or not part.Archivable then continue end
+        local copy = part:Clone()
+        if not copy then continue end
+        local descendants = copy:GetDescendants()
+        for index = #descendants, 1, -1 do
+            local child = descendants[index]
+            if not (child:IsA("DataModelMesh") or child:IsA("SurfaceAppearance") or child:IsA("Decal") or child:IsA("Bone")) then
+                child:Destroy()
+            end
+        end
+        copy.Anchored = true
+        copy.LocalTransparencyModifier = 0
+        copy.CFrame = pivot:ToObjectSpace(part.CFrame)
+        copy.Parent = replica
+    end
+    if not replica:FindFirstChildWhichIsA("BasePart") then
+        replica:Destroy()
+        return
+    end
+
+    local bounds, size = replica:GetBoundingBox()
+    local radius = size.Magnitude * 0.5
+    local distance = math.max(0.2, 1.08 * radius / math.sin(math.rad(PREVIEW_FOV * 0.5)))
+    local target = bounds.Position
+    local preview = create("ViewportFrame", {
+        Parent = entry.Label, AnchorPoint = LOOT_ICON_ANCHOR, Position = LOOT_ICON_POSITION,
+        Size = LOOT_ICON_SIZE, BackgroundTransparency = 1, Ambient = PREVIEW_AMBIENT,
+        LightColor = WHITE, LightDirection = PREVIEW_LIGHT,
+    })
+    replica.Parent = preview
+    preview.CurrentCamera = create("Camera", {
+        Parent = preview, FieldOfView = PREVIEW_FOV,
+        CFrame = CFrame.lookAt(target + PREVIEW_VIEW * distance, target),
+    })
+    entry.Preview = preview
+    activePreviews[entry] = true
+end
+
+local function refreshLootPreviews(now)
+    table.sort(previewCandidates, function(left, right)
+        return left.PreviewDistance < right.PreviewDistance
+    end)
+    previewPass += 1
+    local count = math.min(#previewCandidates, MAX_LOOT_PREVIEWS)
+    for index = 1, count do
+        previewCandidates[index].PreviewPass = previewPass
+    end
+    for entry in pairs(activePreviews) do
+        if entry.PreviewPass ~= previewPass then destroyLootPreview(entry) end
+    end
+
+    local budget = MAX_NEW_LOOT_PREVIEWS
+    for index = 1, count do
+        local entry = previewCandidates[index]
+        if not entry.Preview then
+            createLootPreview(entry)
+            if not entry.Preview then entry.NextPreviewTry = now + 2 end
+            budget -= 1
+            if budget == 0 then break end
+        end
+    end
+    table.clear(previewCandidates)
 end
 
 local function getLootGui()
@@ -704,7 +791,9 @@ end
 
 local function untrackLoot(model)
     local entry = trackedLoot[model]
-    if entry and entry.Label then entry.Label:Destroy() end
+    if not entry then return end
+    destroyLootPreview(entry)
+    if entry.Label then entry.Label:Destroy() end
     trackedLoot[model] = nil
 end
 
@@ -712,8 +801,7 @@ local function bindLoot(folder)
     if lootFolder == folder then return end
     if lootAddedConnection then lootAddedConnection:Disconnect(); lootAddedConnection = nil end
     if lootRemovedConnection then lootRemovedConnection:Disconnect(); lootRemovedConnection = nil end
-    for _, entry in pairs(trackedLoot) do if entry.Label then entry.Label:Destroy() end end
-    table.clear(trackedLoot)
+    for model in pairs(trackedLoot) do untrackLoot(model) end
     lootFolder = folder
     if folder then
         lootAddedConnection = folder.ChildAdded:Connect(trackLoot)
@@ -726,6 +814,7 @@ local function hideLoot(entry)
     if entry.Visible then
         entry.Visible = false
         entry.Label.Visible = false
+        destroyLootPreview(entry)
     end
 end
 
@@ -770,7 +859,11 @@ local function updateLoot(entry, camera, cameraPosition, now)
         entry.Text = text
         entry.Label.Text = text
     end
-    updateLootIcon(entry)
+    local hasArtwork = updateLootImage(entry)
+    if lootConfig.ShowIcons and not hasArtwork and now >= (entry.NextPreviewTry or 0) then
+        entry.PreviewDistance = distance
+        table.insert(previewCandidates, entry)
+    end
     if not entry.Visible then
         entry.Visible = true
         entry.Label.Visible = true
@@ -1223,6 +1316,7 @@ Library:Connection(RunService2.RenderStepped, function(dt)
     local now = tick()
     refreshInventoryLootIcons(now)
     for _, entry in pairs(trackedLoot) do updateLoot(entry, camera, cameraPosition, now) end
+    refreshLootPreviews(now)
 end)
 
 -- Keep the combat code separate from the ESP/menu implementation. It installs
