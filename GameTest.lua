@@ -1805,9 +1805,9 @@ end)
 -- its hooks only on first enable and returns a controller for later UI changes.
 local aimController
 local aimToggle
-local aimSettings = {FOV = 20, Lead = true, Players = true, Bots = true, TeamCheck = false, ShowFOV = true, ShowTarget = false, PracticeNoViewTest = false}
+local aimSettings = {FOV = 20, HitPartMode = "Head", Lead = true, Players = true, Bots = true, TeamCheck = false, ShowFOV = true, ShowTarget = false, PracticeNoViewTest = false}
 -- Pin the controller revision so the menu cannot fetch an older cached main-branch file.
-local AIM_SOURCE = "https://raw.githubusercontent.com/obfhub/devteam/f4ca649/silent_aim_v4.lua"
+local AIM_SOURCE = "https://raw.githubusercontent.com/obfhub/devteam/bbbf0ec/silent_aim_v4.lua"
 local recoilController
 local recoilToggle
 local RECOIL_SOURCE = "https://raw.githubusercontent.com/obfhub/devteam/refs/heads/main/no_recoil.lua"
@@ -1887,11 +1887,12 @@ local function setAimEnabled(enabled)
                 "[ObfHub] silent_aim_v4.lua did not return a controller")
             assert(type(controller.SetTeamCheck) == "function",
                 "[ObfHub] An older Silent Aim controller is installed in this client session; rejoin to use Team Check")
-            assert(controller.Revision == 7 and type(controller.GetSelectedTarget) == "function",
-                "[ObfHub] An older Silent Aim controller is installed in this client session; rejoin for revision 7")
+            assert(controller.Revision == 8 and type(controller.SetHitPartMode) == "function",
+                "[ObfHub] An older Silent Aim controller is installed in this client session; rejoin for revision 8")
             aimController = controller
         end
         aimController:SetFOV(aimSettings.FOV)
+        aimController:SetHitPartMode(aimSettings.HitPartMode)
         aimController:SetLead(aimSettings.Lead)
         aimController:SetTargetPlayers(aimSettings.Players)
         aimController:SetTargetBots(aimSettings.Bots)
@@ -2078,6 +2079,12 @@ AimSection:Toggle({Name = "Show FOV Circle", Flag = "GameTest_AimShowFOV", Defau
     Callback = function(value)
         aimSettings.ShowFOV = value
         updateAimCircle()
+    end})
+AimSection:Dropdown({Name = "Hit Part (Over 50m)", Flag = "GameTest_AimHitPartMode",
+    Options = {"Head", "Random", "Closest"}, Default = "Head",
+    Callback = function(value)
+        aimSettings.HitPartMode = value
+        if aimController then aimController:SetHitPartMode(value) end
     end})
 AimSection:Toggle({Name = "Tint Selected Target ESP", Flag = "GameTest_AimShowTarget", Default = false,
     Callback = function(value)
