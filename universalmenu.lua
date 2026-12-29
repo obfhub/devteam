@@ -1,4 +1,8 @@
-local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/obfhub/devteam/main/ui.lua"))()
+local compile = assert(loadstring, "[ObfHub] loadstring is unavailable")
+local uiChunk, uiError = compile(game:HttpGet("https://raw.githubusercontent.com/obfhub/devteam/refs/heads/main/ui.lua"))
+assert(uiChunk, "[ObfHub] Failed to compile ui.lua: " .. tostring(uiError))
+local Library = uiChunk()
+assert(type(Library) == "table", "[ObfHub] ui.lua did not return a library table")
 
 -- ================================================================
 -- SERVICES
