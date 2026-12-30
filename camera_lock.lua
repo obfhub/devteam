@@ -31,6 +31,7 @@ local Config = {
 	SearchInterval = 0.25, -- rescan target list four times per second
 	Lead = true,
 	DropInverted = false,
+	CameraParallaxSwitchDegrees = 1,
 	ProjectileSpeed = 900, -- fallback; update from the active weapon if desired
 	Drag = 0.5, -- fallback
 	ScopedFOVThreshold = 50,
@@ -233,27 +234,44 @@ end
 local function getBallisticDirection(origin, targetPosition)
 	local speed, drag, liveZeroAngle = getWeaponBallistics()
 	local params = weaponBallistics[currentWeaponKey()]
+	local direction
 	if not Config.DropInverted and Ballistics and type(Ballistics.aimDir) == "function" then
-		local ok, direction = pcall(Ballistics.aimDir, origin, targetPosition, speed, drag)
-		if ok and typeof(direction) == "Vector3" and direction.Magnitude > 1e-5 then
-			return inverseZeroing(direction.Unit, liveZeroAngle or (params and params.zeroAngle))
+		local ok, result = pcall(Ballistics.aimDir, origin, targetPosition, speed, drag)
+		if ok and typeof(result) == "Vector3" and result.Magnitude > 1e-5 then
+			direction = inverseZeroing(result.Unit, liveZeroAngle or (params and params.zeroAngle))
 		end
 	end
 
-	-- Match silent_aim_v4's fallback when the game's aimDir is unavailable.
-	local gravity = Ballistics and tonumber(Ballistics.G) or 196.2
-	local dropSign = Config.DropInverted and -1 or 1
-	local ballisticPoint = targetPosition
-	for _ = 1, 3 do
-		local distance = (ballisticPoint - origin).Magnitude
-		local time = flightTime(distance) or distance / speed
-		ballisticPoint = targetPosition + Vector3.new(0, dropSign * 0.5 * gravity * time * time, 0)
+	if not direction then
+		-- Match silent_aim_v4's fallback when the game's aimDir is unavailable.
+		local gravity = Ballistics and tonumber(Ballistics.G) or 196.2
+		local dropSign = Config.DropInverted and -1 or 1
+		local ballisticPoint = targetPosition
+		for _ = 1, 3 do
+			local distance = (ballisticPoint - origin).Magnitude
+			local time = flightTime(distance) or distance / speed
+			ballisticPoint = targetPosition + Vector3.new(0, dropSign * 0.5 * gravity * time * time, 0)
+		end
+		local vector = ballisticPoint - origin
+		if vector.Magnitude <= 1e-5 then
+			return Vector3.zero
+		end
+		direction = inverseZeroing(vector.Unit, liveZeroAngle or (params and params.zeroAngle))
 	end
-	local direction = ballisticPoint - origin
-	if direction.Magnitude <= 1e-5 then
-		return Vector3.zero
+
+	return direction
+end
+
+local function getCameraAimDirection(cameraOrigin, shotOrigin, targetPosition)
+	local ballisticDirection = getBallisticDirection(shotOrigin, targetPosition)
+	local cameraToTarget = targetPosition - cameraOrigin
+	local cameraDirection = cameraToTarget.Magnitude > 1e-5 and cameraToTarget.Unit or ballisticDirection
+	local dot = math.clamp(cameraDirection:Dot(ballisticDirection), -1, 1)
+	local parallax = math.deg(math.acos(dot))
+	if parallax > Config.CameraParallaxSwitchDegrees then
+		return cameraDirection, parallax, "camera"
 	end
-	return inverseZeroing(direction.Unit, liveZeroAngle or (params and params.zeroAngle))
+	return ballisticDirection, parallax, "ballistic"
 end
 
 local function selectTarget(camera, preferredCharacter)
@@ -363,7 +381,7 @@ if type(previousController) == "table" then
 	end
 end
 
-local Controller = { Revision = 18 }
+local Controller = { Revision = 19 }
 local bindName = "StandalonePredictiveCameraLock"
 local lastStatus = "disabled"
 local lastStatusPrint = 0
@@ -392,6 +410,8 @@ local function printPredictionDebug(now)
 		"zeroAngle=" .. tostring(info.ZeroAngle),
 		"target=" .. tostring(info.Target),
 		"origin=" .. tostring(info.OriginSource),
+		"parallax=" .. tostring(info.ParallaxDegrees),
+		"cameraMode=" .. tostring(info.CameraAimMode),
 		"range=" .. tostring(info.Distance),
 		"dir=" .. tostring(info.Direction),
 		"screen=" .. tostring(info.ScreenPoint),
@@ -471,7 +491,7 @@ function Controller:SetEnabled(enabled)
 				return
 			end
 
-			local direction = getBallisticDirection(shotOrigin, aimPoint)
+			local direction, parallaxDegrees, cameraAimMode = getCameraAimDirection(cameraOrigin, shotOrigin, aimPoint)
 			local projectedDistance = math.max((aimPoint - shotOrigin).Magnitude, 100)
 			local screenPoint, onScreen = camera:WorldToViewportPoint(cameraOrigin + direction * projectedDistance)
 			local mousePosition
@@ -494,6 +514,8 @@ function Controller:SetEnabled(enabled)
 				OriginSource = originSource,
 				AimPoint = aimPoint,
 				Direction = direction,
+				ParallaxDegrees = parallaxDegrees,
+				CameraAimMode = cameraAimMode,
 				ScreenPoint = Vector2.new(screenPoint.X, screenPoint.Y),
 				MousePosition = mousePosition,
 				ScreenError = mousePosition
@@ -542,6 +564,8 @@ function Controller:GetPredictionInfo()
 		OriginSource = lastAimDebug and lastAimDebug.OriginSource,
 		Distance = lastAimDebug and lastAimDebug.Distance,
 		Direction = lastAimDebug and lastAimDebug.Direction,
+		ParallaxDegrees = lastAimDebug and lastAimDebug.ParallaxDegrees,
+		CameraAimMode = lastAimDebug and lastAimDebug.CameraAimMode,
 		ScreenPoint = lastAimDebug and lastAimDebug.ScreenPoint,
 		MousePosition = lastAimDebug and lastAimDebug.MousePosition,
 		ScreenError = lastAimDebug and lastAimDebug.ScreenError,
