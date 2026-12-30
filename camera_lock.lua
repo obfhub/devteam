@@ -24,7 +24,7 @@ local LocalPlayer = Players.LocalPlayer
 
 local Config = {
 	Enabled = false,
-	ToggleKey = Enum.KeyCode.E,
+	ToggleKey = Enum.KeyCode.F8,
 	FOV = 90, -- full cone angle; candidates up to 45 degrees from center
 	MaxDistance = 2500,
 	Smoothness = 18, -- exponential follow rate, higher is faster
@@ -331,7 +331,7 @@ if type(previousController) == "table" then
 	end
 end
 
-local Controller = { Revision = 12 }
+local Controller = { Revision = 13 }
 local bindName = "StandalonePredictiveCameraLock"
 local lastStatus = "disabled"
 local lastStatusPrint = 0
