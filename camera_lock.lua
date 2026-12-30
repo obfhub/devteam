@@ -337,6 +337,7 @@ local lastStatus = "disabled"
 local lastStatusPrint = 0
 local lockedCharacter
 local lastSearchTime = 0
+local lastAimDebug
 
 function Controller:SetEnabled(enabled)
 	Config.Enabled = enabled == true
@@ -404,16 +405,32 @@ function Controller:SetEnabled(enabled)
 			local direction = getBallisticDirection(origin, aimPoint)
 			local projectedDistance = math.max((aimPoint - origin).Magnitude, 100)
 			local screenPoint, onScreen = camera:WorldToViewportPoint(origin + direction * projectedDistance)
+			local mousePosition
+			local deltaX, deltaY = 0, 0
+			local mouseMoveOK, mouseMoveError = true, nil
 			if onScreen and screenPoint.Z > 0 then
 				local inset = GuiService:GetGuiInset()
-				local mousePosition = UserInputService:GetMouseLocation() - inset
+				mousePosition = UserInputService:GetMouseLocation() - inset
 				local alpha = 1 - math.exp(-math.max(Config.Smoothness, 0) * math.max(dt, 0))
-				local deltaX = (screenPoint.X - mousePosition.X) * alpha
-				local deltaY = (screenPoint.Y - mousePosition.Y) * alpha
+				deltaX = (screenPoint.X - mousePosition.X) * alpha
+				deltaY = (screenPoint.Y - mousePosition.Y) * alpha
 				if math.abs(deltaX) + math.abs(deltaY) > 0.05 then
-					pcall(mouseMove, deltaX, deltaY)
+					mouseMoveOK, mouseMoveError = pcall(mouseMove, deltaX, deltaY)
 				end
 			end
+			lastAimDebug = {
+				Target = selected.Character.Name,
+				Distance = (aimPoint - origin).Magnitude,
+				Origin = origin,
+				AimPoint = aimPoint,
+				Direction = direction,
+				ScreenPoint = Vector2.new(screenPoint.X, screenPoint.Y),
+				MousePosition = mousePosition,
+				Delta = Vector2.new(deltaX, deltaY),
+				OnScreen = onScreen and screenPoint.Z > 0,
+				MouseMoveOK = mouseMoveOK,
+				MouseMoveError = mouseMoveError,
+			}
 		end)
 		if Config.Debug then
 			print("[CameraLock] enabled; scanning players and bots")
@@ -436,6 +453,9 @@ function Controller:GetPredictionInfo()
 	local stats, state, zeroing = readWeaponState()
 	local speed, drag, zeroAngle = getWeaponBallistics()
 	return {
+		Revision = Controller.Revision,
+		Enabled = Config.Enabled,
+		DropInverted = Config.DropInverted,
 		Source = stats and "WeaponClientService" or "captured/fallback",
 		Weapon = state and state.weaponId or (stats and stats.id) or currentWeaponKey(),
 		ADS = state and state.ads,
@@ -445,6 +465,15 @@ function Controller:GetPredictionInfo()
 		Drag = drag,
 		Zeroing = zeroing,
 		ZeroAngle = zeroAngle,
+		Target = lastAimDebug and lastAimDebug.Target,
+		Distance = lastAimDebug and lastAimDebug.Distance,
+		Direction = lastAimDebug and lastAimDebug.Direction,
+		ScreenPoint = lastAimDebug and lastAimDebug.ScreenPoint,
+		MousePosition = lastAimDebug and lastAimDebug.MousePosition,
+		MouseDelta = lastAimDebug and lastAimDebug.Delta,
+		OnScreen = lastAimDebug and lastAimDebug.OnScreen,
+		MouseMoveOK = lastAimDebug and lastAimDebug.MouseMoveOK,
+		MouseMoveError = lastAimDebug and lastAimDebug.MouseMoveError,
 	}
 end
 
@@ -482,6 +511,9 @@ end
 
 function Controller:SetDropInverted(enabled)
 	Config.DropInverted = enabled == true
+	if Config.Debug then
+		print("[CameraLock] DropInverted=" .. tostring(Config.DropInverted))
+	end
 end
 
 function Controller:SetProjectile(speed, drag)
