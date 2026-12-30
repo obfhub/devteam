@@ -34,6 +34,7 @@ local Config = {
 	ProjectileSpeed = 900, -- fallback; update from the active weapon if desired
 	Drag = 0.5, -- fallback
 	ScopedFOVThreshold = 50,
+	DebugInterval = 1,
 	AimPart = "Head",
 	TargetPlayers = true,
 	TargetBots = true,
@@ -331,13 +332,45 @@ if type(previousController) == "table" then
 	end
 end
 
-local Controller = { Revision = 14 }
+local Controller = { Revision = 15 }
 local bindName = "StandalonePredictiveCameraLock"
 local lastStatus = "disabled"
 local lastStatusPrint = 0
 local lockedCharacter
 local lastSearchTime = 0
 local lastAimDebug
+local lastDebugPrint = 0
+
+local function printPredictionDebug(now)
+	if not Config.Debug or now - lastDebugPrint < Config.DebugInterval then
+		return
+	end
+	lastDebugPrint = now
+	local info = Controller:GetPredictionInfo()
+	local fields = {
+		"rev=" .. tostring(info.Revision),
+		"enabled=" .. tostring(info.Enabled),
+		"invert=" .. tostring(info.DropInverted),
+		"weapon=" .. tostring(info.Weapon),
+		"ads=" .. tostring(info.ADS),
+		"optic=" .. tostring(info.Optic),
+		"zoom=" .. tostring(info.Zoom),
+		"speed=" .. tostring(info.Speed),
+		"drag=" .. tostring(info.Drag),
+		"zero=" .. tostring(info.Zeroing),
+		"zeroAngle=" .. tostring(info.ZeroAngle),
+		"target=" .. tostring(info.Target),
+		"range=" .. tostring(info.Distance),
+		"dir=" .. tostring(info.Direction),
+		"screen=" .. tostring(info.ScreenPoint),
+		"mouse=" .. tostring(info.MousePosition),
+		"delta=" .. tostring(info.MouseDelta),
+		"onScreen=" .. tostring(info.OnScreen),
+		"moveOK=" .. tostring(info.MouseMoveOK),
+		"moveError=" .. tostring(info.MouseMoveError),
+	}
+	print("[CameraLockDebug] " .. table.concat(fields, " | "))
+end
 
 function Controller:SetEnabled(enabled)
 	Config.Enabled = enabled == true
@@ -369,9 +402,11 @@ function Controller:SetEnabled(enabled)
 			if not selected then
 				lastStatus = targetStillValid and "target unavailable; waiting for next scan"
 					or "no eligible visible target"
+				lastAimDebug = nil
 				if not targetStillValid then
 					lockedCharacter = nil
 				end
+				printPredictionDebug(now)
 				if Config.Debug and now - lastStatusPrint >= 1 then
 					lastStatusPrint = now
 					warn("[CameraLock] " .. lastStatus)
@@ -431,6 +466,7 @@ function Controller:SetEnabled(enabled)
 				MouseMoveOK = mouseMoveOK,
 				MouseMoveError = mouseMoveError,
 			}
+			printPredictionDebug(now)
 		end)
 		if Config.Debug then
 			print("[CameraLock] enabled; scanning players and bots")
