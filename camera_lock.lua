@@ -31,6 +31,8 @@ local Config = {
 	SearchInterval = 0.25, -- rescan target list four times per second
 	Lead = true,
 	DropInverted = false,
+	MouseInputScale = 0.1,
+	MaxMouseStep = 2,
 	ProjectileSpeed = 900, -- fallback; update from the active weapon if desired
 	Drag = 0.5, -- fallback
 	ScopedFOVThreshold = 50,
@@ -332,7 +334,7 @@ if type(previousController) == "table" then
 	end
 end
 
-local Controller = { Revision = 15 }
+local Controller = { Revision = 16 }
 local bindName = "StandalonePredictiveCameraLock"
 local lastStatus = "disabled"
 local lastStatusPrint = 0
@@ -364,6 +366,7 @@ local function printPredictionDebug(now)
 		"dir=" .. tostring(info.Direction),
 		"screen=" .. tostring(info.ScreenPoint),
 		"mouse=" .. tostring(info.MousePosition),
+		"error=" .. tostring(info.ScreenError),
 		"delta=" .. tostring(info.MouseDelta),
 		"onScreen=" .. tostring(info.OnScreen),
 		"moveOK=" .. tostring(info.MouseMoveOK),
@@ -447,8 +450,11 @@ function Controller:SetEnabled(enabled)
 				local inset = GuiService:GetGuiInset()
 				mousePosition = UserInputService:GetMouseLocation() - inset
 				local alpha = 1 - math.exp(-math.max(Config.Smoothness, 0) * math.max(dt, 0))
-				deltaX = (screenPoint.X - mousePosition.X) * alpha
-				deltaY = (screenPoint.Y - mousePosition.Y) * alpha
+				local scale = alpha * Config.MouseInputScale
+				deltaX =
+					math.clamp((screenPoint.X - mousePosition.X) * scale, -Config.MaxMouseStep, Config.MaxMouseStep)
+				deltaY =
+					math.clamp((screenPoint.Y - mousePosition.Y) * scale, -Config.MaxMouseStep, Config.MaxMouseStep)
 				if math.abs(deltaX) + math.abs(deltaY) > 0.05 then
 					mouseMoveOK, mouseMoveError = pcall(mouseMove, deltaX, deltaY)
 				end
@@ -461,6 +467,8 @@ function Controller:SetEnabled(enabled)
 				Direction = direction,
 				ScreenPoint = Vector2.new(screenPoint.X, screenPoint.Y),
 				MousePosition = mousePosition,
+				ScreenError = mousePosition
+					and Vector2.new(screenPoint.X - mousePosition.X, screenPoint.Y - mousePosition.Y),
 				Delta = Vector2.new(deltaX, deltaY),
 				OnScreen = onScreen and screenPoint.Z > 0,
 				MouseMoveOK = mouseMoveOK,
@@ -506,6 +514,7 @@ function Controller:GetPredictionInfo()
 		Direction = lastAimDebug and lastAimDebug.Direction,
 		ScreenPoint = lastAimDebug and lastAimDebug.ScreenPoint,
 		MousePosition = lastAimDebug and lastAimDebug.MousePosition,
+		ScreenError = lastAimDebug and lastAimDebug.ScreenError,
 		MouseDelta = lastAimDebug and lastAimDebug.Delta,
 		OnScreen = lastAimDebug and lastAimDebug.OnScreen,
 		MouseMoveOK = lastAimDebug and lastAimDebug.MouseMoveOK,
