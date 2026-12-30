@@ -381,7 +381,7 @@ if type(previousController) == "table" then
 	end
 end
 
-local Controller = { Revision = 19 }
+local Controller = { Revision = 20 }
 local bindName = "StandalonePredictiveCameraLock"
 local lastStatus = "disabled"
 local lastStatusPrint = 0
@@ -414,6 +414,8 @@ local function printPredictionDebug(now)
 		"cameraMode=" .. tostring(info.CameraAimMode),
 		"range=" .. tostring(info.Distance),
 		"dir=" .. tostring(info.Direction),
+		"targetScreen=" .. tostring(info.TargetScreen),
+		"leadScreen=" .. tostring(info.LeadScreen),
 		"screen=" .. tostring(info.ScreenPoint),
 		"mouse=" .. tostring(info.MousePosition),
 		"error=" .. tostring(info.ScreenError),
@@ -494,6 +496,8 @@ function Controller:SetEnabled(enabled)
 			local direction, parallaxDegrees, cameraAimMode = getCameraAimDirection(cameraOrigin, shotOrigin, aimPoint)
 			local projectedDistance = math.max((aimPoint - shotOrigin).Magnitude, 100)
 			local screenPoint, onScreen = camera:WorldToViewportPoint(cameraOrigin + direction * projectedDistance)
+			local targetScreenPoint, targetOnScreen = camera:WorldToViewportPoint(part.Position)
+			local leadScreenPoint, leadOnScreen = camera:WorldToViewportPoint(aimPoint)
 			local mousePosition
 			local deltaX, deltaY = 0, 0
 			local mouseMoveOK, mouseMoveError = true, nil
@@ -516,6 +520,8 @@ function Controller:SetEnabled(enabled)
 				Direction = direction,
 				ParallaxDegrees = parallaxDegrees,
 				CameraAimMode = cameraAimMode,
+				TargetScreen = targetOnScreen and Vector2.new(targetScreenPoint.X, targetScreenPoint.Y) or nil,
+				LeadScreen = leadOnScreen and Vector2.new(leadScreenPoint.X, leadScreenPoint.Y) or nil,
 				ScreenPoint = Vector2.new(screenPoint.X, screenPoint.Y),
 				MousePosition = mousePosition,
 				ScreenError = mousePosition
@@ -566,6 +572,8 @@ function Controller:GetPredictionInfo()
 		Direction = lastAimDebug and lastAimDebug.Direction,
 		ParallaxDegrees = lastAimDebug and lastAimDebug.ParallaxDegrees,
 		CameraAimMode = lastAimDebug and lastAimDebug.CameraAimMode,
+		TargetScreen = lastAimDebug and lastAimDebug.TargetScreen,
+		LeadScreen = lastAimDebug and lastAimDebug.LeadScreen,
 		ScreenPoint = lastAimDebug and lastAimDebug.ScreenPoint,
 		MousePosition = lastAimDebug and lastAimDebug.MousePosition,
 		ScreenError = lastAimDebug and lastAimDebug.ScreenError,
