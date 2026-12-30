@@ -30,6 +30,7 @@ local Config = {
 	Smoothness = 18, -- exponential follow rate, higher is faster
 	SearchInterval = 0.25, -- rescan target list four times per second
 	Lead = true,
+	DropInverted = false,
 	ProjectileSpeed = 900, -- fallback; update from the active weapon if desired
 	Drag = 0.5, -- fallback
 	ScopedFOVThreshold = 50,
@@ -206,7 +207,7 @@ end
 local function getBallisticDirection(origin, targetPosition)
 	local speed, drag, liveZeroAngle = getWeaponBallistics()
 	local params = weaponBallistics[currentWeaponKey()]
-	if Ballistics and type(Ballistics.aimDir) == "function" then
+	if not Config.DropInverted and Ballistics and type(Ballistics.aimDir) == "function" then
 		local ok, direction = pcall(Ballistics.aimDir, origin, targetPosition, speed, drag)
 		if ok and typeof(direction) == "Vector3" and direction.Magnitude > 1e-5 then
 			return inverseZeroing(direction.Unit, liveZeroAngle or (params and params.zeroAngle))
@@ -215,11 +216,12 @@ local function getBallisticDirection(origin, targetPosition)
 
 	-- Match silent_aim_v4's fallback when the game's aimDir is unavailable.
 	local gravity = Ballistics and tonumber(Ballistics.G) or 196.2
+	local dropSign = Config.DropInverted and -1 or 1
 	local ballisticPoint = targetPosition
 	for _ = 1, 3 do
 		local distance = (ballisticPoint - origin).Magnitude
 		local time = flightTime(distance) or distance / speed
-		ballisticPoint = targetPosition + Vector3.new(0, 0.5 * gravity * time * time, 0)
+		ballisticPoint = targetPosition + Vector3.new(0, dropSign * 0.5 * gravity * time * time, 0)
 	end
 	local direction = ballisticPoint - origin
 	if direction.Magnitude <= 1e-5 then
@@ -329,7 +331,7 @@ if type(previousController) == "table" then
 	end
 end
 
-local Controller = { Revision = 11 }
+local Controller = { Revision = 12 }
 local bindName = "StandalonePredictiveCameraLock"
 local lastStatus = "disabled"
 local lastStatusPrint = 0
@@ -476,6 +478,10 @@ end
 
 function Controller:SetPrediction(enabled)
 	Config.Lead = enabled == true
+end
+
+function Controller:SetDropInverted(enabled)
+	Config.DropInverted = enabled == true
 end
 
 function Controller:SetProjectile(speed, drag)
