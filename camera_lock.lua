@@ -31,8 +31,6 @@ local Config = {
 	SearchInterval = 0.25, -- rescan target list four times per second
 	Lead = true,
 	DropInverted = false,
-	MouseInputScale = 0.1,
-	MaxMouseStep = 2,
 	ProjectileSpeed = 900, -- fallback; update from the active weapon if desired
 	Drag = 0.5, -- fallback
 	ScopedFOVThreshold = 50,
@@ -233,7 +231,7 @@ local function getBallisticDirection(origin, targetPosition)
 	return inverseZeroing(direction.Unit, liveZeroAngle or (params and params.zeroAngle))
 end
 
-local function selectTarget(camera)
+local function selectTarget(camera, preferredCharacter)
 	local live = Workspace:FindFirstChild("Live")
 	if not live then
 		return nil, "workspace.Live not found"
@@ -248,7 +246,7 @@ local function selectTarget(camera)
 		teamCharacter = live:FindFirstChild(LocalPlayer.Name) or teamCharacter
 	end
 	local localTeam = Config.TeamCheck and getTeamId(teamCharacter) or nil
-	local best, bestDot, bestDistance
+	local best, bestDot, bestDistance, preferred
 	local candidates, inFov = 0, 0
 	local nearestAngle, nearestDistance = nil, nil
 
@@ -284,6 +282,9 @@ local function selectTarget(camera)
 						inFov += 1
 						if hasClearPath(origin, part.Position, character) then
 							local candidate = { Character = character, Part = part }
+							if character == preferredCharacter then
+								preferred = candidate
+							end
 							if
 								not bestDot
 								or alignment > bestDot
@@ -296,6 +297,9 @@ local function selectTarget(camera)
 				end
 			end
 		end
+	end
+	if preferred then
+		return preferred, "holding target"
 	end
 	if best then
 		return best, "target acquired"
@@ -334,7 +338,7 @@ if type(previousController) == "table" then
 	end
 end
 
-local Controller = { Revision = 16 }
+local Controller = { Revision = 17 }
 local bindName = "StandalonePredictiveCameraLock"
 local lastStatus = "disabled"
 local lastStatusPrint = 0
@@ -399,7 +403,7 @@ function Controller:SetEnabled(enabled)
 				end
 			end
 			if not selected and now - lastSearchTime >= Config.SearchInterval then
-				selected = selectTarget(camera)
+				selected = selectTarget(camera, lockedCharacter)
 				lastSearchTime = now
 			end
 			if not selected then
@@ -450,11 +454,8 @@ function Controller:SetEnabled(enabled)
 				local inset = GuiService:GetGuiInset()
 				mousePosition = UserInputService:GetMouseLocation() - inset
 				local alpha = 1 - math.exp(-math.max(Config.Smoothness, 0) * math.max(dt, 0))
-				local scale = alpha * Config.MouseInputScale
-				deltaX =
-					math.clamp((screenPoint.X - mousePosition.X) * scale, -Config.MaxMouseStep, Config.MaxMouseStep)
-				deltaY =
-					math.clamp((screenPoint.Y - mousePosition.Y) * scale, -Config.MaxMouseStep, Config.MaxMouseStep)
+				deltaX = (screenPoint.X - mousePosition.X) * alpha
+				deltaY = (screenPoint.Y - mousePosition.Y) * alpha
 				if math.abs(deltaX) + math.abs(deltaY) > 0.05 then
 					mouseMoveOK, mouseMoveError = pcall(mouseMove, deltaX, deltaY)
 				end
@@ -534,7 +535,7 @@ function Controller:GetSelectedTarget()
 	if not camera then
 		return nil, "camera unavailable"
 	end
-	local selected, reason = selectTarget(camera)
+	local selected, reason = selectTarget(camera, lockedCharacter)
 	return selected and selected.Character or nil, reason
 end
 
