@@ -41,6 +41,8 @@ local Config = {
 }
 
 local Ballistics
+local WeaponClientService
+local WeaponStats
 local weaponBallistics = {}
 do
 	local ok, mod = pcall(function()
@@ -49,16 +51,39 @@ do
 	if ok and type(mod) == "table" then
 		Ballistics = mod
 	end
+	ok, mod = pcall(function()
+		return require(
+			ReplicatedStorage.RELOCATED_MODULES.Systems.Gameplay.WeaponSystem.SystemPackage.WeaponClientService
+		)
+	end)
+	if ok and type(mod) == "table" then
+		WeaponClientService = mod
+	end
+	ok, mod = pcall(function()
+		return require(ReplicatedStorage.RELOCATED_MODULES.Systems.Gameplay.WeaponSystem.SystemPackage.WeaponStats)
+	end)
+	if ok and type(mod) == "table" then
+		WeaponStats = mod
+	end
+end
+
+local function readWeaponState()
+	if not WeaponClientService then
+		return nil, nil, nil
+	end
+	local okStats, stats = pcall(WeaponClientService.getStats)
+	local okState, state = pcall(WeaponClientService.getState)
+	local okZeroing, zeroing = pcall(WeaponClientService.getZeroing)
+	return okStats and stats or nil, okState and state or nil, okZeroing and zeroing or nil
 end
 
 local function currentWeaponKey()
+	local stats, state = readWeaponState()
+	local weaponId = state and state.weaponId or stats and stats.id
 	local character = LocalPlayer.Character
 	local tool = character and character:FindFirstChildWhichIsA("Tool")
-	local weaponKey = "unarmed"
-	if not tool then
-		weaponKey = "unarmed"
-	else
-		weaponKey = tool.Name
+	local weaponKey = tostring(weaponId or (tool and tool.Name) or "unarmed")
+	if not weaponId and tool then
 		for _, attribute in ipairs({ "uid", "UID", "Id", "id" }) do
 			local value = tool:GetAttribute(attribute)
 			if value ~= nil then
@@ -68,7 +93,11 @@ local function currentWeaponKey()
 		end
 	end
 	local camera = Workspace.CurrentCamera
-	local scopeMode = camera and camera.FieldOfView < Config.ScopedFOVThreshold and "scoped" or "unscoped"
+	local scoped = state and state.ads
+	if type(scoped) ~= "boolean" then
+		scoped = camera and camera.FieldOfView < Config.ScopedFOVThreshold
+	end
+	local scopeMode = scoped and "scoped" or "unscoped"
 	return weaponKey .. "|" .. scopeMode
 end
 
@@ -130,10 +159,23 @@ local function hasClearPath(origin, point, target)
 	return ok and (not result or result.Instance:IsDescendantOf(target))
 end
 
-local function flightTime(distance)
+local function getWeaponBallistics()
 	local params = weaponBallistics[currentWeaponKey()]
-	local speed = math.max(tonumber(params and params.speed) or Config.ProjectileSpeed, 1)
-	local drag = math.max(tonumber(params and params.drag) or Config.Drag, 0)
+	local stats, _, zeroing = readWeaponState()
+	local speed = tonumber(stats and stats.v0) or tonumber(params and params.speed) or Config.ProjectileSpeed
+	local drag = tonumber(stats and stats.drag) or tonumber(params and params.drag) or Config.Drag
+	local zeroAngle
+	if stats and type(zeroing) == "number" and WeaponStats and type(WeaponStats.zeroAngle) == "function" then
+		local ok, value = pcall(WeaponStats.zeroAngle, stats, zeroing)
+		if ok and type(value) == "number" then
+			zeroAngle = value
+		end
+	end
+	return math.max(speed, 1), math.max(drag, 0), zeroAngle
+end
+
+local function flightTime(distance)
+	local speed, drag = getWeaponBallistics()
 	if Ballistics and type(Ballistics.timeFor) == "function" then
 		local ok, time = pcall(Ballistics.timeFor, speed, drag, distance)
 		if ok and type(time) == "number" and time > 0 then
@@ -150,12 +192,6 @@ local function flightTime(distance)
 	return -math.log(remaining) / drag
 end
 
-local function getWeaponBallistics()
-	local params = weaponBallistics[currentWeaponKey()]
-	return math.max(tonumber(params and params.speed) or Config.ProjectileSpeed, 1),
-		math.max(tonumber(params and params.drag) or Config.Drag, 0)
-end
-
 local function inverseZeroing(direction, zeroAngle)
 	if type(zeroAngle) ~= "number" or math.abs(zeroAngle) <= 1e-7 then
 		return direction
@@ -168,12 +204,12 @@ local function inverseZeroing(direction, zeroAngle)
 end
 
 local function getBallisticDirection(origin, targetPosition)
-	local speed, drag = getWeaponBallistics()
+	local speed, drag, liveZeroAngle = getWeaponBallistics()
 	local params = weaponBallistics[currentWeaponKey()]
 	if Ballistics and type(Ballistics.aimDir) == "function" then
 		local ok, direction = pcall(Ballistics.aimDir, origin, targetPosition, speed, drag)
 		if ok and typeof(direction) == "Vector3" and direction.Magnitude > 1e-5 then
-			return inverseZeroing(direction.Unit, params and params.zeroAngle)
+			return inverseZeroing(direction.Unit, liveZeroAngle or (params and params.zeroAngle))
 		end
 	end
 
@@ -189,7 +225,7 @@ local function getBallisticDirection(origin, targetPosition)
 	if direction.Magnitude <= 1e-5 then
 		return Vector3.zero
 	end
-	return inverseZeroing(direction.Unit, params and params.zeroAngle)
+	return inverseZeroing(direction.Unit, liveZeroAngle or (params and params.zeroAngle))
 end
 
 local function selectTarget(camera)
@@ -293,7 +329,7 @@ if type(previousController) == "table" then
 	end
 end
 
-local Controller = { Revision = 10 }
+local Controller = { Revision = 11 }
 local bindName = "StandalonePredictiveCameraLock"
 local lastStatus = "disabled"
 local lastStatusPrint = 0
@@ -392,6 +428,22 @@ end
 
 function Controller:GetStatus()
 	return lastStatus
+end
+
+function Controller:GetPredictionInfo()
+	local stats, state, zeroing = readWeaponState()
+	local speed, drag, zeroAngle = getWeaponBallistics()
+	return {
+		Source = stats and "WeaponClientService" or "captured/fallback",
+		Weapon = state and state.weaponId or (stats and stats.id) or currentWeaponKey(),
+		ADS = state and state.ads,
+		Optic = state and state.optic,
+		Zoom = state and state.adsZoom,
+		Speed = speed,
+		Drag = drag,
+		Zeroing = zeroing,
+		ZeroAngle = zeroAngle,
+	}
 end
 
 Controller.InputConnection = UserInputService.InputBegan:Connect(function(input)
