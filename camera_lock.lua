@@ -161,6 +161,31 @@ local function hasClearPath(origin, point, target)
 	return ok and (not result or result.Instance:IsDescendantOf(target))
 end
 
+-- Mirror WeaponClientService's shot origin: muzzle attachment, then Head,
+-- then camera fallback.
+local function getShotOrigin(camera)
+	local character = LocalPlayer.Character
+	if character then
+		local rightArm = character:FindFirstChild("Right Arm")
+		local rootMotor = rightArm and rightArm:FindFirstChild("RootPart")
+		local part1 = rootMotor and rootMotor:IsA("Motor6D") and rootMotor.Part1
+		local muzzle = part1 and (part1:FindFirstChild("MuzzleTip") or part1:FindFirstChild("Muzzle"))
+		if muzzle then
+			local ok, position = pcall(function()
+				return muzzle.WorldPosition
+			end)
+			if ok and typeof(position) == "Vector3" then
+				return position, "muzzle"
+			end
+		end
+		local head = character:FindFirstChild("Head")
+		if head and head:IsA("BasePart") then
+			return head.Position, "head"
+		end
+	end
+	return camera.CFrame.Position, "camera"
+end
+
 local function getWeaponBallistics()
 	local params = weaponBallistics[currentWeaponKey()]
 	local stats, _, zeroing = readWeaponState()
@@ -338,7 +363,7 @@ if type(previousController) == "table" then
 	end
 end
 
-local Controller = { Revision = 17 }
+local Controller = { Revision = 18 }
 local bindName = "StandalonePredictiveCameraLock"
 local lastStatus = "disabled"
 local lastStatusPrint = 0
@@ -366,6 +391,7 @@ local function printPredictionDebug(now)
 		"zero=" .. tostring(info.Zeroing),
 		"zeroAngle=" .. tostring(info.ZeroAngle),
 		"target=" .. tostring(info.Target),
+		"origin=" .. tostring(info.OriginSource),
 		"range=" .. tostring(info.Distance),
 		"dir=" .. tostring(info.Direction),
 		"screen=" .. tostring(info.ScreenPoint),
@@ -423,7 +449,8 @@ function Controller:SetEnabled(enabled)
 
 			lastStatus = "holding target"
 			lockedCharacter = selected.Character
-			local origin = camera.CFrame.Position
+			local cameraOrigin = camera.CFrame.Position
+			local shotOrigin, originSource = getShotOrigin(camera)
 			local part = selected.Part
 			local aimPoint = part.Position
 			if Config.Lead then
@@ -433,7 +460,7 @@ function Controller:SetEnabled(enabled)
 					velocity = Vector3.zero
 				end
 				for _ = 1, 4 do
-					local time = flightTime((aimPoint - origin).Magnitude)
+					local time = flightTime((aimPoint - shotOrigin).Magnitude)
 					aimPoint = part.Position + velocity * time
 				end
 			end
@@ -444,9 +471,9 @@ function Controller:SetEnabled(enabled)
 				return
 			end
 
-			local direction = getBallisticDirection(origin, aimPoint)
-			local projectedDistance = math.max((aimPoint - origin).Magnitude, 100)
-			local screenPoint, onScreen = camera:WorldToViewportPoint(origin + direction * projectedDistance)
+			local direction = getBallisticDirection(shotOrigin, aimPoint)
+			local projectedDistance = math.max((aimPoint - shotOrigin).Magnitude, 100)
+			local screenPoint, onScreen = camera:WorldToViewportPoint(cameraOrigin + direction * projectedDistance)
 			local mousePosition
 			local deltaX, deltaY = 0, 0
 			local mouseMoveOK, mouseMoveError = true, nil
@@ -462,8 +489,9 @@ function Controller:SetEnabled(enabled)
 			end
 			lastAimDebug = {
 				Target = selected.Character.Name,
-				Distance = (aimPoint - origin).Magnitude,
-				Origin = origin,
+				Distance = (aimPoint - shotOrigin).Magnitude,
+				Origin = shotOrigin,
+				OriginSource = originSource,
 				AimPoint = aimPoint,
 				Direction = direction,
 				ScreenPoint = Vector2.new(screenPoint.X, screenPoint.Y),
@@ -511,6 +539,7 @@ function Controller:GetPredictionInfo()
 		Zeroing = zeroing,
 		ZeroAngle = zeroAngle,
 		Target = lastAimDebug and lastAimDebug.Target,
+		OriginSource = lastAimDebug and lastAimDebug.OriginSource,
 		Distance = lastAimDebug and lastAimDebug.Distance,
 		Direction = lastAimDebug and lastAimDebug.Direction,
 		ScreenPoint = lastAimDebug and lastAimDebug.ScreenPoint,
