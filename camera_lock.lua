@@ -381,7 +381,7 @@ if type(previousController) == "table" then
 	end
 end
 
-local Controller = { Revision = 20 }
+local Controller = { Revision = 21 }
 local bindName = "StandalonePredictiveCameraLock"
 local lastStatus = "disabled"
 local lastStatusPrint = 0
@@ -413,6 +413,7 @@ local function printPredictionDebug(now)
 		"parallax=" .. tostring(info.ParallaxDegrees),
 		"cameraMode=" .. tostring(info.CameraAimMode),
 		"range=" .. tostring(info.Distance),
+		"intercept=" .. tostring(info.InterceptTime),
 		"dir=" .. tostring(info.Direction),
 		"targetScreen=" .. tostring(info.TargetScreen),
 		"leadScreen=" .. tostring(info.LeadScreen),
@@ -475,15 +476,27 @@ function Controller:SetEnabled(enabled)
 			local shotOrigin, originSource = getShotOrigin(camera)
 			local part = selected.Part
 			local aimPoint = part.Position
+			local interceptTime
 			if Config.Lead then
 				local root = selected.Character:FindFirstChild("HumanoidRootPart")
 				local velocity = root and root.AssemblyLinearVelocity or Vector3.zero
 				if velocity.Magnitude < 1 then
 					velocity = Vector3.zero
 				end
-				for _ = 1, 4 do
-					local time = flightTime((aimPoint - shotOrigin).Magnitude)
-					aimPoint = part.Position + velocity * time
+				local speed, drag = getWeaponBallistics()
+				if Ballistics and type(Ballistics.intercept) == "function" then
+					local ok, predictedPosition, time =
+						pcall(Ballistics.intercept, shotOrigin, part.Position, velocity, speed, drag)
+					if ok and typeof(predictedPosition) == "Vector3" then
+						aimPoint = predictedPosition
+						interceptTime = type(time) == "number" and time or nil
+					end
+				else
+					for _ = 1, 4 do
+						local time = flightTime((aimPoint - shotOrigin).Magnitude)
+						aimPoint = part.Position + velocity * time
+						interceptTime = time
+					end
 				end
 			end
 
@@ -514,6 +527,7 @@ function Controller:SetEnabled(enabled)
 			lastAimDebug = {
 				Target = selected.Character.Name,
 				Distance = (aimPoint - shotOrigin).Magnitude,
+				InterceptTime = interceptTime,
 				Origin = shotOrigin,
 				OriginSource = originSource,
 				AimPoint = aimPoint,
@@ -569,6 +583,7 @@ function Controller:GetPredictionInfo()
 		Target = lastAimDebug and lastAimDebug.Target,
 		OriginSource = lastAimDebug and lastAimDebug.OriginSource,
 		Distance = lastAimDebug and lastAimDebug.Distance,
+		InterceptTime = lastAimDebug and lastAimDebug.InterceptTime,
 		Direction = lastAimDebug and lastAimDebug.Direction,
 		ParallaxDegrees = lastAimDebug and lastAimDebug.ParallaxDegrees,
 		CameraAimMode = lastAimDebug and lastAimDebug.CameraAimMode,
