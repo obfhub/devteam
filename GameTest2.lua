@@ -78,6 +78,7 @@ local ROLE_COLORS = {
 local SPECIAL_NAME = "ObfHub"
 local WHITE = Color3.fromRGB(255, 255, 255)
 local BLACK = Color3.fromRGB(0, 0, 0)
+local BOUND_SIGNS = {-1, 1}
 local HEALTH_RED = Color3.fromRGB(255, 0, 0)
 local HEALTH_YELLOW = Color3.fromRGB(255, 255, 0)
 local HEALTH_GREEN = Color3.fromRGB(0, 200, 0)
@@ -249,26 +250,37 @@ function PlayerESP:Check()
     local distance = (root.Position - frame.cameraPosition).Magnitude / 3.5714285714
     if distance > ESP.MaxDistance then return nil end
 
-    -- Cache the body dimensions in root space, then project them every frame.
-    if frame.now >= (self.nextBoundsRefresh or 0) then
-        local bounds, size = self.body:GetBoundingBox()
-        self.boundsOffset = root.CFrame:ToObjectSpace(bounds)
-        self.boundsSize = size
-        self.nextBoundsRefresh = frame.now + 0.2
+    -- Refresh the part list periodically, but project the current part poses
+    -- each frame so animations, crouching and model scaling fit the box.
+    if self.boundsBody ~= self.body or frame.now >= (self.nextBoundsRefresh or 0) then
+        self.boundsBody = self.body
+        self.boundsParts = {}
+        for _, part in ipairs(self.body:GetDescendants()) do
+            if part:IsA("BasePart") then
+                table.insert(self.boundsParts, part)
+            end
+        end
+        self.nextBoundsRefresh = frame.now + 0.25
     end
-    local bounds = root.CFrame * self.boundsOffset
-    local half = self.boundsSize * 0.5
+
     local minX, minY, maxX, maxY = math.huge, math.huge, -math.huge, -math.huge
-    for _, x in ipairs({-1, 1}) do
-        for _, y in ipairs({-1, 1}) do
-            for _, z in ipairs({-1, 1}) do
-                local point = frame.camera:WorldToScreenPoint(bounds:PointToWorldSpace(Vector3.new(half.X*x, half.Y*y, half.Z*z)))
-                if point.Z <= 0 then return nil end
-                minX, minY = math.min(minX, point.X), math.min(minY, point.Y)
-                maxX, maxY = math.max(maxX, point.X), math.max(maxY, point.Y)
+    for _, part in ipairs(self.boundsParts) do
+        if part.Parent and part.Transparency < 1 and part.LocalTransparencyModifier < 1 then
+            local bounds, half = part.CFrame, part.Size * 0.5
+            for _, x in ipairs(BOUND_SIGNS) do
+                for _, y in ipairs(BOUND_SIGNS) do
+                    for _, z in ipairs(BOUND_SIGNS) do
+                        local corner = bounds:PointToWorldSpace(Vector3.new(half.X*x, half.Y*y, half.Z*z))
+                        local point = frame.camera:WorldToScreenPoint(corner)
+                        if point.Z <= 0 then return nil end
+                        minX, minY = math.min(minX, point.X), math.min(minY, point.Y)
+                        maxX, maxY = math.max(maxX, point.X), math.max(maxY, point.Y)
+                    end
+                end
             end
         end
     end
+    if minX == math.huge then return nil end
     local viewport = frame.camera.ViewportSize
     if maxX < 0 or maxY < 0 or minX > viewport.X or minY > viewport.Y then return nil end
     return root, Vector2.new(minX, minY), distance, health, humanoid and humanoid.MaxHealth,
