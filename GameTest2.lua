@@ -177,8 +177,8 @@ end
 
 local ROLE_COLORS = {
 	Bleak = Color3.fromRGB(255, 55, 55),
-	Crew = Color3.fromRGB(65, 145, 255),
-	Bot = Color3.fromRGB(255, 220, 0),
+	Crew = Color3.fromRGB(255, 165, 0),
+	Bot = Color3.fromRGB(255, 165, 0),
 }
 local SPECIAL_NAME = "ObfHub"
 local WHITE = Color3.fromRGB(255, 255, 255)
@@ -472,7 +472,7 @@ function PlayerESP:UpdateName(distance)
 	local nameDistance = distances.Enabled and distances.Position == "Text" and math.floor(distance) or nil
 	local role = self.role == "Bleak" and "The Bleak" or "Crew"
 	if not self.player then
-		role ..= " Bot"
+		role = self.role == "Bleak" and "Bleak Bot" or "Crew Bot"
 	end
 	local characterName = self.player and self.player.Name or self.character.Name
 	local label = "[" .. role .. "] " .. escapeRichText(characterName)
