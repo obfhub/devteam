@@ -208,7 +208,7 @@ function PlayerESP:ApplyStyle()
     e.Name.TextColor3 = color
     e.Distance.Visible = bottomDistance
     e.Distance.TextColor3 = distances.RGB
-    e.Weapon.Visible = weapons.Enabled
+    e.Weapon.Visible = weapons.Enabled and self.hasTaser == true
     e.Weapon.TextColor3 = weapons.WeaponTextRGB
     e.Weapon.Position = UDim2.new(0.5, 0, 1, bottomDistance and 18 or 8)
     for _, label in ipairs({e.Name, e.Distance, e.Weapon, e.HealthText}) do
@@ -415,12 +415,12 @@ function PlayerESP:Step()
     end
     if weapons.Enabled and frame.now >= self.nextWeaponCheck then
         self.nextWeaponCheck = frame.now + 0.2
-        local tool = self.character:FindFirstChildOfClass("Tool")
-        local text = tool and tool.Name or "None"
-        if self.weaponText ~= text then
-            self.weaponText = text
-            e.Weapon.Text = text
+        local hasTaser = self.character:FindFirstChild("HeldTaser") ~= nil
+        if self.hasTaser ~= hasTaser then
+            self.hasTaser = hasTaser
+            e.Weapon.Text = hasTaser and "Taser" or ""
         end
+        e.Weapon.Visible = hasTaser
     end
     self:UpdateFade(distance)
 end
@@ -525,8 +525,8 @@ end })
 
 Section:Toggle({ Name = "Show Names",      Default = true,  callback = function(v) ESP.Drawing.Names.Enabled = v; invalidateStyle() end })
 
-local weapT = Section:Toggle({ Name = "Show Weapons", Default = true, callback = function(v) ESP.Drawing.Weapons.Enabled = v; invalidateStyle() end })
-weapT:Colorpicker({ Name = "Weapon Color", Flag = "WeapC", Color = ESP.Drawing.Weapons.WeaponTextRGB, Callback = function(c) ESP.Drawing.Weapons.WeaponTextRGB = c; invalidateStyle() end })
+local weapT = Section:Toggle({ Name = "Show Taser", Flag = "Show Weapons", Default = true, callback = function(v) ESP.Drawing.Weapons.Enabled = v; invalidateStyle() end })
+weapT:Colorpicker({ Name = "Taser Color", Flag = "WeapC", Color = ESP.Drawing.Weapons.WeaponTextRGB, Callback = function(c) ESP.Drawing.Weapons.WeaponTextRGB = c; invalidateStyle() end })
 
 Section:Toggle({ Name = "Distance",        Default = true,  callback = function(v) ESP.Drawing.Distances.Enabled = v; invalidateStyle() end })
 
