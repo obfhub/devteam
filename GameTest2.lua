@@ -175,6 +175,494 @@ local function stepAutoTaser(camera)
 	end
 end
 
+-- ================================================================
+-- KILLAURA (monster / Bleak)
+-- One toggle automates the monster kit: grabs the nearest survivor,
+-- charges and throws them at a wall/survivor, lunges to close gaps
+-- and uses the unique ability. No aiming or manual input needed.
+-- ================================================================
+local KillAura = {
+	Enabled = false,
+	GameConfig = nil,
+	ConfigLoaded = false,
+	EventsHooked = false,
+	NextGrabAt = 0,
+	NextLungeAt = 0,
+	NextUniqueAt = 0,
+	Charging = false,
+	ChargeStartedAt = 0,
+	HoldingName = nil,
+	ThrowPending = false,
+	ThrowPendingAt = 0,
+	ThrowPendingName = nil,
+	LungeToken = 0,
+	LungeVelocity = nil,
+	LastLog = 0,
+	LastTargetName = nil,
+	LastGrabAttemptAt = 0,
+	Grabs = 0,
+	Throws = 0,
+	Lunges = 0,
+	Uniques = 0,
+}
+
+local function loadKillAuraConfig()
+	if KillAura.ConfigLoaded then
+		return
+	end
+	KillAura.ConfigLoaded = true
+	task.spawn(function()
+		local shared = ReplicatedStorage2:WaitForChild("Shared", 15)
+		local configModule = shared and shared:WaitForChild("Config", 10)
+		if not configModule then
+			return
+		end
+		local ok, cfg = pcall(require, configModule)
+		if ok and type(cfg) == "table" then
+			KillAura.GameConfig = cfg
+		end
+	end)
+end
+
+local function killAuraTuning()
+	local cfg = KillAura.GameConfig
+	local grab = cfg and cfg.Grab or {}
+	local lunge = cfg and cfg.Lunge or {}
+	local grabRange = tonumber(grab.Range) or 10
+	local lungeSpeed = tonumber(lunge.Speed) or 70
+	local lungeDuration = tonumber(lunge.Duration) or 0.35
+	local lungeCooldown = tonumber(lunge.Cooldown) or 4
+	local lungeReach = tonumber(lunge.GrabReach) or 5
+	return {
+		grabRange = math.max(grabRange + 1, 12.5),
+		lungeEnabled = lunge.Off ~= true,
+		lungeSpeed = lungeSpeed,
+		lungeDuration = lungeDuration,
+		lungeCooldown = lungeCooldown,
+		lungeMax = lungeSpeed * lungeDuration + lungeReach,
+	}
+end
+
+local function findGameRemotes()
+	local remotes = ReplicatedStorage2:FindFirstChild("Remotes")
+	if not remotes then
+		return nil
+	end
+	local monster = remotes:FindFirstChild("Monster")
+	if monster and monster:IsA("RemoteEvent") then
+		return monster
+	end
+	return nil
+end
+
+local function getMonsterViewOrigin()
+	local character = lplayer.Character
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	if lplayer:GetAttribute("ArenaAim") and root and root:IsA("BasePart") then
+		return root.Position + Vector3.new(0, 4.7, 0)
+	end
+	local camera = Workspace2.CurrentCamera
+	if camera then
+		return camera.CFrame.Position
+	end
+	return root and root.Position or Vector3.zero
+end
+
+local function killAuraTarget(player)
+	if player == lplayer or player:GetAttribute("Role") ~= "Survivor" then
+		return nil
+	end
+	if player:GetAttribute("Dead") or player:GetAttribute("Grabbed") then
+		return nil
+	end
+	if player:GetAttribute("Thrown") and player:GetAttribute("Downed") ~= true then
+		return nil
+	end
+	local character = player.Character
+	if not character or not character:IsDescendantOf(Workspace2) then
+		return nil
+	end
+	local graceUntil = character:GetAttribute("GraceUntil")
+	if graceUntil and graceUntil > Workspace2:GetServerTimeNow() then
+		return nil
+	end
+	local root = character:FindFirstChild("HumanoidRootPart")
+	if root and root:IsA("BasePart") then
+		return root
+	end
+	return nil
+end
+
+local function findNearestSurvivor(origin, excludeName)
+	local bestPlayer, bestRoot, bestDistance
+	for _, player in ipairs(Players2:GetPlayers()) do
+		if player.Name ~= excludeName then
+			local root = killAuraTarget(player)
+			if root then
+				local distance = (root.Position - origin).Magnitude
+				if not bestDistance or distance < bestDistance then
+					bestPlayer, bestRoot, bestDistance = player, root, distance
+				end
+			end
+		end
+	end
+	return bestPlayer, bestRoot, bestDistance
+end
+
+local function findHeldCharacter(name)
+	local player = Players2:FindFirstChild(name)
+	if player and player.Character then
+		return player.Character
+	end
+	return Workspace2:FindFirstChild(name)
+end
+
+local function chooseThrowDirection(origin, heldName)
+	local map = Workspace2:FindFirstChild("Map")
+	if map then
+		local rayParams = RaycastParams.new()
+		rayParams.FilterType = Enum.RaycastFilterType.Include
+		rayParams.RespectCanCollide = true
+		local geometry = map:FindFirstChild("Geometry") or map
+		local gates = map:FindFirstChild("Gates")
+		rayParams.FilterDescendantsInstances = gates and { geometry, gates } or { geometry }
+		pcall(function()
+			rayParams.CollisionGroup = "GateShut"
+		end)
+
+		local bestDirection, bestDistance
+		for i = 0, 11 do
+			local angle = math.rad(i * 30)
+			local direction = Vector3.new(math.cos(angle), 0, math.sin(angle))
+			local result = Workspace2:Raycast(origin, direction * 120, rayParams)
+			if result and result.Distance > 1.5 and (not bestDistance or result.Distance < bestDistance) then
+				bestDistance = result.Distance
+				bestDirection = (result.Position - origin).Unit
+			end
+		end
+		if bestDirection then
+			return bestDirection, string.format("wall %.1f studs", bestDistance)
+		end
+	end
+
+	local _, otherRoot = findNearestSurvivor(origin, heldName)
+	if otherRoot then
+		local delta = otherRoot.Position + Vector3.new(0, 0.5, 0) - origin
+		if delta.Magnitude > 0.1 then
+			return delta.Unit, "survivor"
+		end
+	end
+
+	local character = lplayer.Character
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	local look = root and root.CFrame.LookVector or Vector3.new(0, 0, -1)
+	local flat = Vector3.new(look.X, 0, look.Z)
+	if flat.Magnitude < 0.05 then
+		flat = Vector3.new(0, 0, -1)
+	end
+	return flat.Unit, "forward"
+end
+
+local function killAuraLog(message)
+	local now = os.clock()
+	if now - KillAura.LastLog >= 0.75 then
+		KillAura.LastLog = now
+		print("[KillAura] " .. message)
+	end
+end
+
+local function cancelKillAuraLunge()
+	KillAura.LungeToken += 1
+	if KillAura.LungeVelocity then
+		pcall(function()
+			KillAura.LungeVelocity:Destroy()
+		end)
+		KillAura.LungeVelocity = nil
+	end
+end
+
+local function hookKillAuraEvents(remote)
+	if KillAura.EventsHooked then
+		return
+	end
+	KillAura.EventsHooked = true
+	Library:Connection(remote.OnClientEvent, function(action, value, length)
+		if not KillAura.Enabled then
+			return
+		end
+		local now = os.clock()
+		if action == "Cooldown" then
+			local seconds = tonumber(length) or 0
+			if value == "Grab" then
+				KillAura.NextGrabAt = math.max(KillAura.NextGrabAt, now + seconds)
+			elseif value == "Lunge" then
+				KillAura.NextLungeAt = math.max(KillAura.NextLungeAt, now + seconds)
+			elseif value == "Unique" then
+				KillAura.NextUniqueAt = math.max(KillAura.NextUniqueAt, now + seconds)
+			end
+		elseif action == "GrabMiss" then
+			KillAura.NextGrabAt = math.min(KillAura.NextGrabAt, now + math.max(tonumber(value) or 0, 0))
+		elseif action == "LungeDeny" then
+			KillAura.NextLungeAt = math.max(KillAura.NextLungeAt, now + 1.2)
+			cancelKillAuraLunge()
+		end
+	end)
+end
+
+local function fireKillAuraLunge(remote, tuning, targetRoot)
+	local character = lplayer.Character
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	if not root or not root:IsA("BasePart") then
+		return false
+	end
+	local velocity = targetRoot.AssemblyLinearVelocity or Vector3.zero
+	local distance = (targetRoot.Position - root.Position).Magnitude
+	local leadTime = math.min(distance / tuning.lungeSpeed, tuning.lungeDuration)
+	local predicted = targetRoot.Position + velocity * leadTime + Vector3.new(0, 1, 0)
+	local delta = predicted - root.Position
+	if delta.Magnitude < 0.1 then
+		return false
+	end
+	local direction = delta.Unit
+	local now = os.clock()
+	local ok, err = pcall(function()
+		remote:FireServer("Lunge", direction, "Predicted")
+	end)
+	if not ok then
+		warn("[KillAura] lunge failed: " .. tostring(err))
+		return false
+	end
+
+	KillAura.NextLungeAt = now + tuning.lungeCooldown
+	KillAura.Lunges += 1
+	lplayer:SetAttribute("LungeWindAt", now)
+	killAuraLog(string.format("lunge #%d (%.1f studs)", KillAura.Lunges, distance))
+
+	cancelKillAuraLunge()
+	local token = KillAura.LungeToken
+	task.delay(0.12, function()
+		if not KillAura.Enabled or KillAura.LungeToken ~= token then
+			return
+		end
+		if lplayer:GetAttribute("Role") ~= "Monster" or lplayer:GetAttribute("Holding") then
+			return
+		end
+		local liveCharacter = lplayer.Character
+		local liveRoot = liveCharacter and liveCharacter:FindFirstChild("HumanoidRootPart")
+		local humanoid = liveCharacter and liveCharacter:FindFirstChildOfClass("Humanoid")
+		if not liveRoot or not liveRoot:IsA("BasePart") or liveRoot.Anchored then
+			return
+		end
+		if humanoid then
+			humanoid:ChangeState(Enum.HumanoidStateType.Freefall)
+		end
+		local attachment = liveRoot:FindFirstChild("LungeAtt")
+		if not attachment then
+			attachment = Instance.new("Attachment")
+			attachment.Name = "LungeAtt"
+			attachment.Parent = liveRoot
+		end
+		local existing = liveRoot:FindFirstChild("KillAuraLungeBurst")
+		if existing then
+			existing:Destroy()
+		end
+		local linearVelocity = Instance.new("LinearVelocity")
+		linearVelocity.Name = "KillAuraLungeBurst"
+		linearVelocity.MaxForce = math.huge
+		linearVelocity.Attachment0 = attachment
+		linearVelocity.VelocityConstraintMode = Enum.VelocityConstraintMode.Vector
+		linearVelocity.VectorVelocity = direction * tuning.lungeSpeed
+		linearVelocity.RelativeTo = Enum.ActuatorRelativeTo.World
+		linearVelocity.Parent = liveRoot
+		KillAura.LungeVelocity = linearVelocity
+		task.delay(tuning.lungeDuration, function()
+			if linearVelocity then
+				linearVelocity:Destroy()
+			end
+			if KillAura.LungeVelocity == linearVelocity then
+				KillAura.LungeVelocity = nil
+			end
+		end)
+	end)
+	return true
+end
+
+local function fireKillAuraUnique(remote)
+	local cfg = KillAura.GameConfig
+	if cfg and type(cfg.GetMonster) == "function" then
+		local ok, monster = pcall(cfg.GetMonster, ReplicatedStorage2:GetAttribute("MonsterId") or "")
+		if ok and monster and monster.unique and monster.unique.passive then
+			KillAura.NextUniqueAt = os.clock() + 5
+			return false
+		end
+	end
+	local ok, err = pcall(function()
+		remote:FireServer("Unique")
+	end)
+	if not ok then
+		warn("[KillAura] unique failed: " .. tostring(err))
+		return false
+	end
+	KillAura.NextUniqueAt = os.clock() + 8
+	KillAura.Uniques += 1
+	killAuraLog(string.format("unique #%d", KillAura.Uniques))
+	return true
+end
+
+local function stepKillAura()
+	if not KillAura.Enabled then
+		return
+	end
+	if lplayer:GetAttribute("Role") ~= "Monster" or ReplicatedStorage2:GetAttribute("Phase") ~= "Hunt" then
+		KillAura.Charging = false
+		KillAura.HoldingName = nil
+		KillAura.ChargeStartedAt = 0
+		return
+	end
+	if lplayer:GetAttribute("Dead") then
+		return
+	end
+
+	local remote = findGameRemotes()
+	if not remote then
+		return
+	end
+	hookKillAuraEvents(remote)
+
+	local character = lplayer.Character
+	local myRoot = character and character:FindFirstChild("HumanoidRootPart")
+	if not myRoot or not myRoot:IsA("BasePart") then
+		return
+	end
+
+	local now = os.clock()
+	local holding = lplayer:GetAttribute("Holding")
+	if type(holding) == "string" and holding ~= "" then
+		-- Wait for the server to release the previous throw before charging again.
+		if KillAura.ThrowPending then
+			if holding == KillAura.ThrowPendingName and now - KillAura.ThrowPendingAt < 2 then
+				return
+			end
+			KillAura.ThrowPending = false
+		end
+		if not KillAura.Charging or KillAura.HoldingName ~= holding then
+			KillAura.Charging = true
+			KillAura.HoldingName = holding
+			KillAura.ChargeStartedAt = now
+			lplayer:SetAttribute("ChargeAt", now)
+			pcall(function()
+				remote:FireServer("Charge", true)
+			end)
+			print("[KillAura] grabbed " .. holding .. " - charging throw")
+		end
+		if now - KillAura.ChargeStartedAt >= 0.9 then
+			local origin = getMonsterViewOrigin()
+			local direction, reason = chooseThrowDirection(origin, holding)
+			if direction then
+				KillAura.Charging = false
+				KillAura.HoldingName = nil
+				KillAura.ChargeStartedAt = 0
+				KillAura.ThrowPending = true
+				KillAura.ThrowPendingAt = now
+				KillAura.ThrowPendingName = holding
+				KillAura.NextGrabAt = math.max(KillAura.NextGrabAt, now + 0.8)
+				lplayer:SetAttribute("ThrowAt", now)
+				KillAura.Throws += 1
+				local ok, err = pcall(function()
+					remote:FireServer("Grab", direction, nil, 1)
+				end)
+				if ok then
+					print(string.format("[KillAura] throw #%d -> %s", KillAura.Throws, reason))
+				else
+					warn("[KillAura] throw failed: " .. tostring(err))
+				end
+			end
+		end
+		return
+	end
+
+	if KillAura.Charging then
+		KillAura.Charging = false
+		KillAura.HoldingName = nil
+		KillAura.ChargeStartedAt = 0
+	end
+	KillAura.ThrowPending = false
+	if lplayer:GetAttribute("ChargeAt") ~= nil then
+		lplayer:SetAttribute("ChargeAt", nil)
+	end
+
+	local tuning = killAuraTuning()
+	local targetPlayer, targetRoot, targetDistance = findNearestSurvivor(myRoot.Position)
+	if not targetPlayer or not targetRoot then
+		KillAura.LastTargetName = nil
+		return
+	end
+	if KillAura.LastTargetName ~= targetPlayer.Name then
+		KillAura.LastTargetName = targetPlayer.Name
+		print(string.format("[KillAura] target %s (%.1f studs)", targetPlayer.Name, targetDistance))
+	end
+
+	local flat = Vector3.new(targetRoot.Position.X - myRoot.Position.X, 0, targetRoot.Position.Z - myRoot.Position.Z)
+	local horizontal = flat.Magnitude
+	local vertical = math.abs(targetRoot.Position.Y - myRoot.Position.Y)
+
+	if now >= KillAura.NextGrabAt and horizontal <= tuning.grabRange and vertical <= 8.5 then
+		local delta = targetRoot.Position + Vector3.new(0, 0.5, 0) - getMonsterViewOrigin()
+		if delta.Magnitude > 0.1 then
+			local ok, err = pcall(function()
+				remote:FireServer("Grab", delta.Unit, targetPlayer.Name)
+			end)
+			if ok then
+				KillAura.LastGrabAttemptAt = now
+				KillAura.NextGrabAt = now + 0.45
+				KillAura.Grabs += 1
+				killAuraLog(string.format("grab -> %s (%.1f studs)", targetPlayer.Name, targetDistance))
+			else
+				warn("[KillAura] grab failed: " .. tostring(err))
+			end
+		end
+	end
+
+	-- If a grab attempt did not connect, lunge in to close the distance.
+	if
+		tuning.lungeEnabled
+		and now >= KillAura.NextLungeAt
+		and now - KillAura.LastGrabAttemptAt >= 0.2
+		and horizontal <= tuning.lungeMax + 1
+		and vertical <= 10
+	then
+		fireKillAuraLunge(remote, tuning, targetRoot)
+	end
+
+	if now >= KillAura.NextUniqueAt and targetDistance <= 35 then
+		fireKillAuraUnique(remote)
+	end
+end
+
+local function setKillAuraEnabled(enabled)
+	KillAura.Enabled = enabled == true
+	KillAura.Charging = false
+	KillAura.HoldingName = nil
+	KillAura.ChargeStartedAt = 0
+	KillAura.ThrowPending = false
+	KillAura.ThrowPendingAt = 0
+	KillAura.ThrowPendingName = nil
+	KillAura.NextGrabAt = 0
+	KillAura.NextLungeAt = 0
+	KillAura.NextUniqueAt = 0
+	KillAura.LastTargetName = nil
+	KillAura.LastGrabAttemptAt = 0
+	KillAura.LastLog = 0
+	if KillAura.Enabled then
+		loadKillAuraConfig()
+	else
+		cancelKillAuraLunge()
+		if lplayer:GetAttribute("ChargeAt") ~= nil then
+			lplayer:SetAttribute("ChargeAt", nil)
+		end
+	end
+end
+
 local ROLE_COLORS = {
 	Bleak = Color3.fromRGB(255, 55, 55),
 	Crew = Color3.fromRGB(255, 165, 0),
@@ -762,7 +1250,9 @@ local function stepTaserPickupESP(camera)
 					currentViews[model] = true
 					local highlight = TaserPickupESP.Views[model]
 					if not highlight or not highlight.Parent then
-						if highlight then highlight:Destroy() end
+						if highlight then
+							highlight:Destroy()
+						end
 						TaserPickupESP.Views[model] = createTaserPickupHighlight(model)
 					end
 				end
@@ -829,6 +1319,7 @@ local nextCharacterRefresh = 0
 Library:Connection(RunService2.RenderStepped, function()
 	local camera = Workspace2.CurrentCamera
 	stepAutoTaser(camera)
+	stepKillAura()
 	if not camera then
 		for _, esp in pairs(TrackedPlayers) do
 			esp:HideAll()
@@ -857,6 +1348,7 @@ end)
 
 local unloadLibrary = Library.Unload
 function Library:Unload()
+	setKillAuraEnabled(false)
 	for _, esp in pairs(TrackedPlayers) do
 		esp:Destroy()
 	end
@@ -877,6 +1369,7 @@ local Window = Library:Window({ Prefix = "Obf", Suffix = "Hub" })
 local Tabs = {
 	Visuals = Window:Tab({ Name = "Visuals", Icon = "cog" }),
 	Taser = Window:Tab({ Name = "Taser", Icon = "zap" }),
+	KillAura = Window:Tab({ Name = "KillAura", Icon = "skull" }),
 }
 
 local taserSection = Tabs.Taser:Section({ Name = "Auto Taser", Side = "Left" })
@@ -890,6 +1383,20 @@ taserSection:Toggle({
 		AutoTaser.LastShot = 0
 		Library.Notifications:Create({
 			Name = AutoTaser.Enabled and "AutoTaser enabled" or "AutoTaser disabled",
+			LifeTime = 2,
+		})
+	end,
+})
+
+local killAuraSection = Tabs.KillAura:Section({ Name = "KillAura", Side = "Left" })
+killAuraSection:Toggle({
+	Name = "KillAura",
+	Flag = "KillAura",
+	Default = false,
+	Callback = function(enabled)
+		setKillAuraEnabled(enabled)
+		Library.Notifications:Create({
+			Name = KillAura.Enabled and "KillAura enabled" or "KillAura disabled",
 			LifeTime = 2,
 		})
 	end,
