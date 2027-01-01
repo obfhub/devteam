@@ -512,9 +512,9 @@ local function createTaserPickupMarker(model, part)
     highlight.Adornee = model
     highlight.DepthMode = chams.VisibleCheck and Enum.HighlightDepthMode.Occluded or Enum.HighlightDepthMode.AlwaysOnTop
     highlight.FillColor = TASER_COLOR
-    highlight.FillTransparency = chams.Fill_Transparency * 0.01
+    highlight.FillTransparency = 0.55
     highlight.OutlineColor = TASER_COLOR
-    highlight.OutlineTransparency = chams.Outline_Transparency * 0.01
+    highlight.OutlineTransparency = 0
     highlight.Parent = CoreGui2
 
     return { Label = label, Text = text, Chams = highlight, Part = part }
@@ -549,8 +549,8 @@ local function stepTaserPickupESP(camera)
             marker.Text.TextSize = ESP.FontSize
             marker.Chams.Enabled = chams.Enabled
             marker.Chams.DepthMode = chams.VisibleCheck and Enum.HighlightDepthMode.Occluded or Enum.HighlightDepthMode.AlwaysOnTop
-            marker.Chams.FillTransparency = chams.Fill_Transparency * 0.01
-            marker.Chams.OutlineTransparency = chams.Outline_Transparency * 0.01
+            marker.Chams.FillTransparency = 0.55
+            marker.Chams.OutlineTransparency = 0
         end
     end
     for model, marker in pairs(TaserPickupESP.Markers) do
