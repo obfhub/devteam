@@ -707,7 +707,7 @@ local function createTaserPickupMarker(model, part)
 	highlight.Name = "ObfHub_TaserPickupChams"
 	highlight.Adornee = model
 	highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-	highlight.Enabled = chams.Enabled
+	highlight.Enabled = true
 	highlight.FillColor = TASER_COLOR
 	highlight.FillTransparency = 0.55
 	highlight.OutlineColor = TASER_COLOR
@@ -747,7 +747,7 @@ local function stepTaserPickupESP(camera)
 			marker.Label.Adornee = part
 			marker.Label.MaxDistance = ESP.MaxDistance * 3.5714285714
 			marker.Text.TextSize = ESP.FontSize
-			marker.Chams.Enabled = chams.Enabled
+			marker.Chams.Enabled = true
 			marker.Chams.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
 			marker.Chams.FillTransparency = 0.55
 			marker.Chams.OutlineTransparency = 0
