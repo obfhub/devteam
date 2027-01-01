@@ -663,6 +663,116 @@ local function setKillAuraEnabled(enabled)
 	end
 end
 
+-- ================================================================
+-- SPEED
+-- Toggle + slider (max 50) writing BaseSpeed on the local player's
+-- character model. Uses the executor's setattribute/getattribute
+-- functions when available, with the Roblox methods as fallback.
+-- ================================================================
+local executorSetAttribute = type(setattribute) == "function" and setattribute or nil
+local executorGetAttribute = type(getattribute) == "function" and getattribute or nil
+
+local Speed = {
+	Enabled = false,
+	Value = 16,
+	Min = 1,
+	Max = 50,
+	Originals = {},
+	LastApplied = {},
+}
+
+local function readBaseSpeed(character)
+	if executorGetAttribute then
+		local ok, value = pcall(executorGetAttribute, character, "BaseSpeed")
+		if ok then
+			return value
+		end
+	end
+	return character:GetAttribute("BaseSpeed")
+end
+
+local function writeBaseSpeed(character, value)
+	if executorSetAttribute then
+		if pcall(executorSetAttribute, character, "BaseSpeed", value) then
+			return true
+		end
+	end
+	return pcall(function()
+		character:SetAttribute("BaseSpeed", value)
+	end)
+end
+
+local function applyBaseSpeed(character)
+	if not character then
+		return
+	end
+	local current = readBaseSpeed(character)
+	local original = Speed.Originals[character]
+	if original == nil then
+		Speed.Originals[character] = current == nil and false or current
+	elseif original == false then
+		local lastApplied = Speed.LastApplied[character]
+		if current ~= nil and lastApplied ~= nil and current ~= lastApplied then
+			-- The game wrote its own BaseSpeed after our first write; keep it
+			-- so disabling Speed restores the real value.
+			Speed.Originals[character] = current
+		end
+	end
+	if current ~= Speed.Value then
+		if writeBaseSpeed(character, Speed.Value) then
+			Speed.LastApplied[character] = Speed.Value
+		end
+	end
+end
+
+local function restoreBaseSpeed(character)
+	if not character then
+		return
+	end
+	local original = Speed.Originals[character]
+	if original ~= nil and character.Parent ~= nil then
+		if original == false then
+			writeBaseSpeed(character, nil)
+		else
+			writeBaseSpeed(character, original)
+		end
+	end
+	Speed.Originals[character] = nil
+	Speed.LastApplied[character] = nil
+end
+
+local function stepSpeed()
+	if not Speed.Enabled then
+		return
+	end
+	local character = lplayer.Character
+	if character then
+		applyBaseSpeed(character)
+	end
+end
+
+local function setSpeedEnabled(enabled)
+	local wasEnabled = Speed.Enabled
+	Speed.Enabled = enabled == true
+	if Speed.Enabled then
+		if not wasEnabled then
+			Speed.Originals = {}
+			Speed.LastApplied = {}
+		end
+		applyBaseSpeed(lplayer.Character)
+	elseif wasEnabled then
+		local currentCharacter = lplayer.Character
+		restoreBaseSpeed(currentCharacter)
+		for character in pairs(Speed.Originals) do
+			if character ~= currentCharacter then
+				restoreBaseSpeed(character)
+			end
+		end
+		table.clear(Speed.Originals)
+		table.clear(Speed.LastApplied)
+	end
+end
+
 local ROLE_COLORS = {
 	Bleak = Color3.fromRGB(255, 55, 55),
 	Crew = Color3.fromRGB(255, 165, 0),
@@ -1320,6 +1430,7 @@ Library:Connection(RunService2.RenderStepped, function()
 	local camera = Workspace2.CurrentCamera
 	stepAutoTaser(camera)
 	stepKillAura()
+	stepSpeed()
 	if not camera then
 		for _, esp in pairs(TrackedPlayers) do
 			esp:HideAll()
@@ -1349,6 +1460,7 @@ end)
 local unloadLibrary = Library.Unload
 function Library:Unload()
 	setKillAuraEnabled(false)
+	setSpeedEnabled(false)
 	for _, esp in pairs(TrackedPlayers) do
 		esp:Destroy()
 	end
@@ -1370,6 +1482,7 @@ local Tabs = {
 	Visuals = Window:Tab({ Name = "Visuals", Icon = "cog" }),
 	Taser = Window:Tab({ Name = "Taser", Icon = "zap" }),
 	KillAura = Window:Tab({ Name = "KillAura", Icon = "skull" }),
+	Player = Window:Tab({ Name = "Player", Icon = "footprints" }),
 }
 
 local taserSection = Tabs.Taser:Section({ Name = "Auto Taser", Side = "Left" })
@@ -1401,6 +1514,39 @@ killAuraSection:Toggle({
 		})
 	end,
 })
+
+local speedSection = Tabs.Player:Section({ Name = "Movement", Side = "Left" })
+local speedSlider
+speedSection:Toggle({
+	Name = "Speed",
+	Flag = "Speed",
+	Default = false,
+	Callback = function(enabled)
+		setSpeedEnabled(enabled)
+		if speedSlider then
+			speedSlider.Items.Slider.Visible = Speed.Enabled
+		end
+		Library.Notifications:Create({
+			Name = Speed.Enabled and "Speed enabled" or "Speed disabled",
+			LifeTime = 2,
+		})
+	end,
+})
+speedSlider = speedSection:Slider({
+	Name = "Speed Value",
+	Flag = "SpeedValue",
+	Min = Speed.Min,
+	Max = Speed.Max,
+	Default = Speed.Value,
+	Decimal = 1,
+	Callback = function(value)
+		Speed.Value = math.clamp(tonumber(value) or Speed.Value, Speed.Min, Speed.Max)
+		if Speed.Enabled then
+			applyBaseSpeed(lplayer.Character)
+		end
+	end,
+})
+speedSlider.Items.Slider.Visible = false
 
 local Section = Tabs.Visuals:Section({ Name = "Players", Side = "Left" })
 local Preview = Tabs.Visuals:Section({ Name = "ESP Preview", Side = "Right" })
