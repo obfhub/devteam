@@ -671,7 +671,7 @@ local function setESPEnabled(enabled)
 end
 
 local TASER_COLOR = Color3.fromRGB(0, 207, 255)
-local TaserPickupESP = { Enabled = true, Markers = {} }
+local TaserPickupESP = { Enabled = true, Markers = {}, Views = {} }
 
 local function clearTaserPickupMarkers()
 	for model, marker in pairs(TaserPickupESP.Markers) do
@@ -679,6 +679,24 @@ local function clearTaserPickupMarkers()
 		marker.Chams:Destroy()
 		TaserPickupESP.Markers[model] = nil
 	end
+	for model, highlight in pairs(TaserPickupESP.Views) do
+		highlight:Destroy()
+		TaserPickupESP.Views[model] = nil
+	end
+end
+
+local function createTaserPickupHighlight(model)
+	local highlight = Instance.new("Highlight")
+	highlight.Name = "ObfHub_TaserPickupChams"
+	highlight.Adornee = model
+	highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+	highlight.Enabled = true
+	highlight.FillColor = TASER_COLOR
+	highlight.FillTransparency = 0.55
+	highlight.OutlineColor = TASER_COLOR
+	highlight.OutlineTransparency = 0
+	highlight.Parent = Workspace2
+	return highlight
 end
 
 local function createTaserPickupMarker(model, part)
@@ -703,24 +721,37 @@ local function createTaserPickupMarker(model, part)
 	text.TextStrokeTransparency = 0.5
 	text.Parent = label
 
-	local highlight = Instance.new("Highlight")
-	highlight.Name = "ObfHub_TaserPickupChams"
-	highlight.Adornee = model
-	highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-	highlight.Enabled = true
-	highlight.FillColor = TASER_COLOR
-	highlight.FillTransparency = 0.55
-	highlight.OutlineColor = TASER_COLOR
-	highlight.OutlineTransparency = 0
-	highlight.Parent = Workspace2
-
-	return { Label = label, Text = text, Chams = highlight }
+	return { Label = label, Text = text, Chams = createTaserPickupHighlight(model) }
 end
 
 local function stepTaserPickupESP(camera)
 	if not TaserPickupESP.Enabled or not camera then
 		clearTaserPickupMarkers()
 		return
+	end
+	-- The rendered pickup mesh lives under the camera, separate from its world marker.
+	local taserFx = camera:FindFirstChild("TaserFx")
+	local currentViews = {}
+	if taserFx then
+		for _, model in ipairs(taserFx:GetChildren()) do
+			if model:IsA("Model") and model.Name == "TaserPickupView" then
+				local distance = (model:GetPivot().Position - camera.CFrame.Position).Magnitude / 3.5714285714
+				if distance <= ESP.MaxDistance then
+					currentViews[model] = true
+					local highlight = TaserPickupESP.Views[model]
+					if not highlight or not highlight.Parent then
+						if highlight then highlight:Destroy() end
+						TaserPickupESP.Views[model] = createTaserPickupHighlight(model)
+					end
+				end
+			end
+		end
+	end
+	for model, highlight in pairs(TaserPickupESP.Views) do
+		if not currentViews[model] then
+			highlight:Destroy()
+			TaserPickupESP.Views[model] = nil
+		end
 	end
 	local map = Workspace2:FindFirstChild("Map")
 	local pickups = map and map:FindFirstChild("Pickups")
