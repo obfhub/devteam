@@ -672,34 +672,75 @@ end
 local executorSetAttribute = type(setattribute) == "function" and setattribute or nil
 local executorGetAttribute = type(getattribute) == "function" and getattribute or nil
 
+local speedSlider
+
 local Speed = {
 	Enabled = false,
 	Value = 16,
+	Default = nil,
 	Min = 1,
 	Max = 50,
+	UserCustomized = false,
+	UpdatingSlider = false,
 	Originals = {},
 	LastApplied = {},
+	LastCharacter = nil,
+	LastRole = nil,
+	ResetPending = false,
 }
 
+local function clampSpeed(value)
+	return math.clamp(tonumber(value) or Speed.Value, Speed.Min, Speed.Max)
+end
+
 local function readBaseSpeed(character)
+	if not character then
+		return nil
+	end
 	if executorGetAttribute then
 		local ok, value = pcall(executorGetAttribute, character, "BaseSpeed")
 		if ok then
-			return value
+			return tonumber(value)
 		end
 	end
-	return character:GetAttribute("BaseSpeed")
+	local ok, value = pcall(function()
+		return character:GetAttribute("BaseSpeed")
+	end)
+	if ok then
+		return tonumber(value)
+	end
+	return nil
 end
 
 local function writeBaseSpeed(character, value)
+	if not character then
+		return false
+	end
 	if executorSetAttribute then
 		if pcall(executorSetAttribute, character, "BaseSpeed", value) then
 			return true
 		end
 	end
-	return pcall(function()
+	local ok = pcall(function()
 		character:SetAttribute("BaseSpeed", value)
 	end)
+	return ok
+end
+
+local function setSpeedSliderValue(value)
+	local clamped = clampSpeed(value)
+	if speedSlider then
+		Speed.UpdatingSlider = true
+		local ok = pcall(function()
+			speedSlider:Set(clamped)
+		end)
+		Speed.UpdatingSlider = false
+		if not ok then
+			Speed.Value = clamped
+		end
+	else
+		Speed.Value = clamped
+	end
 end
 
 local function applyBaseSpeed(character)
@@ -710,11 +751,11 @@ local function applyBaseSpeed(character)
 	local original = Speed.Originals[character]
 	if original == nil then
 		Speed.Originals[character] = current == nil and false or current
-	elseif original == false then
+	elseif original ~= false then
 		local lastApplied = Speed.LastApplied[character]
 		if current ~= nil and lastApplied ~= nil and current ~= lastApplied then
-			-- The game wrote its own BaseSpeed after our first write; keep it
-			-- so disabling Speed restores the real value.
+			-- The game wrote its own BaseSpeed after our last write; keep it
+			-- so disabling Speed restores the real default.
 			Speed.Originals[character] = current
 		end
 	end
@@ -722,6 +763,8 @@ local function applyBaseSpeed(character)
 		if writeBaseSpeed(character, Speed.Value) then
 			Speed.LastApplied[character] = Speed.Value
 		end
+	else
+		Speed.LastApplied[character] = Speed.Value
 	end
 end
 
@@ -742,12 +785,51 @@ local function restoreBaseSpeed(character)
 end
 
 local function stepSpeed()
-	if not Speed.Enabled then
+	local character = lplayer.Character
+	if not character then
 		return
 	end
-	local character = lplayer.Character
-	if character then
-		applyBaseSpeed(character)
+
+	local role = lplayer:GetAttribute("Role")
+	local characterChanged = Speed.LastCharacter ~= character
+	local roleChanged = Speed.LastRole ~= role
+	if characterChanged or roleChanged then
+		Speed.LastCharacter = character
+		Speed.LastRole = role
+		-- New character or role (e.g. becoming the Bleak): follow the
+		-- game's new default speed until the slider is moved again.
+		Speed.UserCustomized = false
+		Speed.ResetPending = true
+		Speed.LastApplied[character] = nil
+	end
+
+	local current = readBaseSpeed(character)
+	if current ~= nil then
+		local lastApplied = Speed.LastApplied[character]
+		local gameAuthored = not (Speed.Enabled and lastApplied ~= nil and current == lastApplied)
+		if gameAuthored then
+			Speed.Originals[character] = current
+			if Speed.ResetPending or Speed.Default ~= current then
+				Speed.ResetPending = false
+				Speed.Default = current
+				if not Speed.UserCustomized then
+					setSpeedSliderValue(current)
+				end
+			end
+		end
+	end
+
+	if Speed.Enabled then
+		if Speed.Originals[character] == nil then
+			Speed.Originals[character] = current == nil and false or current
+		end
+		if current ~= Speed.Value then
+			if writeBaseSpeed(character, Speed.Value) then
+				Speed.LastApplied[character] = Speed.Value
+			end
+		else
+			Speed.LastApplied[character] = Speed.Value
+		end
 	end
 end
 
@@ -758,6 +840,14 @@ local function setSpeedEnabled(enabled)
 		if not wasEnabled then
 			Speed.Originals = {}
 			Speed.LastApplied = {}
+		end
+		-- Start from the current default if the slider was never moved.
+		local current = readBaseSpeed(lplayer.Character)
+		if current ~= nil then
+			Speed.Default = current
+			if not Speed.UserCustomized then
+				setSpeedSliderValue(current)
+			end
 		end
 		applyBaseSpeed(lplayer.Character)
 	elseif wasEnabled then
@@ -1516,7 +1606,11 @@ killAuraSection:Toggle({
 })
 
 local speedSection = Tabs.Player:Section({ Name = "Movement", Side = "Left" })
-local speedSlider
+local initialSpeed = readBaseSpeed(lplayer.Character)
+if initialSpeed ~= nil then
+	Speed.Default = initialSpeed
+	Speed.Value = clampSpeed(initialSpeed)
+end
 speedSection:Toggle({
 	Name = "Speed",
 	Flag = "Speed",
@@ -1532,6 +1626,7 @@ speedSection:Toggle({
 		})
 	end,
 })
+Speed.UpdatingSlider = true
 speedSlider = speedSection:Slider({
 	Name = "Speed Value",
 	Flag = "SpeedValue",
@@ -1540,12 +1635,16 @@ speedSlider = speedSection:Slider({
 	Default = Speed.Value,
 	Decimal = 1,
 	Callback = function(value)
-		Speed.Value = math.clamp(tonumber(value) or Speed.Value, Speed.Min, Speed.Max)
-		if Speed.Enabled then
-			applyBaseSpeed(lplayer.Character)
+		Speed.Value = clampSpeed(value)
+		if not Speed.UpdatingSlider then
+			Speed.UserCustomized = true
+			if Speed.Enabled then
+				applyBaseSpeed(lplayer.Character)
+			end
 		end
 	end,
 })
+Speed.UpdatingSlider = false
 speedSlider.Items.Slider.Visible = false
 
 local Section = Tabs.Visuals:Section({ Name = "Players", Side = "Left" })
