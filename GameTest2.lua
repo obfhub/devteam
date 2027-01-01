@@ -35,9 +35,9 @@ local ESP = {
 			Enabled = true,
 			Thermal = true,
 			FillRGB = Color3.fromRGB(255, 0, 242),
-			Fill_Transparency = 55,
+			Fill_Transparency = 100,
 			OutlineRGB = Color3.fromRGB(255, 0, 242),
-			Outline_Transparency = 0,
+			Outline_Transparency = 100,
 			VisibleCheck = false,
 		},
 		Names = { Enabled = true, RGB = Color3.fromRGB(255, 255, 255) },
@@ -206,14 +206,15 @@ end
 local function getCharacterParts(character)
 	local monster = character:FindFirstChild("MonsterBody")
 	local body = monster and monster:IsA("Model") and monster or character
-	local humanoid = character:FindFirstChildOfClass("Humanoid") or body:FindFirstChildWhichIsA("Humanoid", true)
+	-- A container holding NPCs must not be treated as a character itself.
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
 	local root = character:FindFirstChild("HumanoidRootPart")
-		or body:FindFirstChild("HumanoidRootPart", true)
 		or character:FindFirstChild("Torso")
 		or character:FindFirstChild("UpperTorso")
 		or body.PrimaryPart
-	if not root and body ~= character then
-		root = body:FindFirstChildWhichIsA("BasePart", true)
+	if body ~= character then
+		humanoid = humanoid or body:FindFirstChildWhichIsA("Humanoid", true)
+		root = root or body:FindFirstChild("HumanoidRootPart", true) or body:FindFirstChildWhichIsA("BasePart", true)
 	end
 	if root and not root:IsA("BasePart") then
 		root = nil
@@ -384,7 +385,7 @@ end
 
 function PlayerESP:Check()
 	local character = self.character
-	if not character:IsDescendantOf(Workspace2) or character == frame.localCharacter then
+	if self.player == lplayer or not character:IsDescendantOf(Workspace2) or character == frame.localCharacter then
 		return nil
 	end
 	local role = getRole(character)
@@ -579,10 +580,8 @@ function PlayerESP:Step()
 		end
 		if self.lastChamsAlpha ~= frame.chamsAlpha then
 			self.lastChamsAlpha = frame.chamsAlpha
-			local fillTransparency = math.clamp(chams.Fill_Transparency * 0.01, 0, 1)
-			local outlineTransparency = math.clamp(chams.Outline_Transparency * 0.01, 0, 1)
-			e.Chams.FillTransparency = 1 - (1 - fillTransparency) * frame.chamsAlpha
-			e.Chams.OutlineTransparency = 1 - (1 - outlineTransparency) * frame.chamsAlpha
+			e.Chams.FillTransparency = chams.Fill_Transparency * frame.chamsAlpha * 0.01
+			e.Chams.OutlineTransparency = chams.Outline_Transparency * frame.chamsAlpha * 0.01
 		end
 	end
 	local showHealth = healthbar.Enabled and health ~= nil
@@ -644,13 +643,13 @@ local function refreshCharacters()
 		end
 	end
 	for character, esp in pairs(TrackedPlayers) do
-		if candidates[character] == nil or character == lplayer.Character then
+		if candidates[character] == nil or candidates[character] == lplayer or character == lplayer.Character then
 			esp:Destroy()
 			TrackedPlayers[character] = nil
 		end
 	end
 	for character, player in pairs(candidates) do
-		if character ~= lplayer.Character then
+		if character ~= lplayer.Character and player ~= lplayer then
 			local esp = TrackedPlayers[character]
 			if not esp then
 				TrackedPlayers[character] = PlayerESP.new(character, player or nil)
