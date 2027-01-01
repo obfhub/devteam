@@ -383,6 +383,18 @@ function PlayerESP:ApplyStyle()
 	self.styleVersion = styleVersion
 end
 
+local function readThrows(instance)
+	local count = tonumber(instance:GetAttribute("Throws"))
+	if count ~= nil then
+		return count
+	end
+	local value = instance:FindFirstChild("Throws")
+	if value and (value:IsA("IntValue") or value:IsA("NumberValue") or value:IsA("StringValue")) then
+		return tonumber(value.Value)
+	end
+	return nil
+end
+
 function PlayerESP:Check()
 	local character = self.character
 	if self.player == lplayer or not character:IsDescendantOf(Workspace2) or character == frame.localCharacter then
@@ -409,7 +421,16 @@ function PlayerESP:Check()
 		return nil
 	end
 	local health = humanoid and humanoid.Health
-	if health and health <= 0 then
+	local maxHealth = humanoid and humanoid.MaxHealth
+	if role == "Crew" then
+		-- Throws is absent until the first throw and can disappear on round reset.
+		local throws = readThrows(character) or (self.player and readThrows(self.player)) or 0
+		if health <= 0 and throws < 2 then
+			return nil
+		end
+		health = 2 - math.clamp(throws, 0, 2)
+		maxHealth = 2
+	elseif health and health <= 0 then
 		return nil
 	end
 	local distance = (root.Position - frame.cameraPosition).Magnitude / 3.5714285714
@@ -459,7 +480,7 @@ function PlayerESP:Check()
 		Vector2.new(minX, minY),
 		distance,
 		health,
-		humanoid and humanoid.MaxHealth,
+		maxHealth,
 		math.max(1, math.round(maxX - minX)),
 		math.max(1, math.round(maxY - minY))
 end
