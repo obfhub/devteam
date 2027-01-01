@@ -579,8 +579,10 @@ function PlayerESP:Step()
 		end
 		if self.lastChamsAlpha ~= frame.chamsAlpha then
 			self.lastChamsAlpha = frame.chamsAlpha
-			e.Chams.FillTransparency = chams.Fill_Transparency * frame.chamsAlpha * 0.01
-			e.Chams.OutlineTransparency = chams.Outline_Transparency * frame.chamsAlpha * 0.01
+			local fillTransparency = math.clamp(chams.Fill_Transparency * 0.01, 0, 1)
+			local outlineTransparency = math.clamp(chams.Outline_Transparency * 0.01, 0, 1)
+			e.Chams.FillTransparency = 1 - (1 - fillTransparency) * frame.chamsAlpha
+			e.Chams.OutlineTransparency = 1 - (1 - outlineTransparency) * frame.chamsAlpha
 		end
 	end
 	local showHealth = healthbar.Enabled and health ~= nil
