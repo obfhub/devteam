@@ -351,7 +351,8 @@ function PlayerESP:ApplyStyle()
 	local e = self.elements
 	local bottomDistance = distances.Enabled and distances.Position == "Bottom"
 	e.Name.Visible = names.Enabled
-	local color = ROLE_COLORS[self.player and self.role or "Bot"]
+	local colorRole = self.role == "Bleak" and "Bleak" or (self.player and "Crew" or "Bot")
+	local color = ROLE_COLORS[colorRole]
 	e.Name.TextColor3 = color
 	e.Distance.Visible = bottomDistance
 	e.Distance.TextColor3 = distances.RGB
@@ -624,7 +625,9 @@ end
 
 local function refreshCharacters()
 	local candidates = {}
+	local playersByName = {}
 	for _, player in ipairs(Players2:GetPlayers()) do
+		playersByName[player.Name] = player
 		if player.Character and player.Character:IsDescendantOf(Workspace2) then
 			candidates[player.Character] = player
 		end
@@ -633,7 +636,8 @@ local function refreshCharacters()
 		if character:IsA("Model") and candidates[character] == nil then
 			local root, humanoid = getCharacterParts(character)
 			if getRole(character) == "Bleak" or (root and humanoid) then
-				candidates[character] = false
+				local player = Players2:GetPlayerFromCharacter(character) or playersByName[character.Name]
+				candidates[character] = player or false
 			end
 		end
 	end
