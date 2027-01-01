@@ -548,13 +548,6 @@ pickupToggle = pickupSection:Toggle({
     Default = playerGui:GetAttribute("ShowTaserPickups") == true,
     Callback = function(enabled)
         pickupToggle.Enabled = enabled
-        if playerGui:GetAttribute("ShowTaserPickups") == nil then
-            if enabled then
-                Library.Notifications:Create({ Name = "This place hasn't enabled Taser markers.", LifeTime = 3 })
-                task.defer(pickupToggle.Set, false)
-            end
-            return
-        end
         playerGui:SetAttribute("ShowTaserPickups", enabled)
     end,
 })
