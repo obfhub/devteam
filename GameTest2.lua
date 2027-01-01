@@ -437,11 +437,10 @@ function PlayerESP:Check()
 					for _, z in ipairs(BOUND_SIGNS) do
 						local corner = bounds:PointToWorldSpace(Vector3.new(half.X * x, half.Y * y, half.Z * z))
 						local point = frame.camera:WorldToScreenPoint(corner)
-						if point.Z <= 0 then
-							return nil
+						if point.Z > 0 then
+							minX, minY = math.min(minX, point.X), math.min(minY, point.Y)
+							maxX, maxY = math.max(maxX, point.X), math.max(maxY, point.Y)
 						end
-						minX, minY = math.min(minX, point.X), math.min(minY, point.Y)
-						maxX, maxY = math.max(maxX, point.X), math.max(maxY, point.Y)
 					end
 				end
 			end
