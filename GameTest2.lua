@@ -538,7 +538,28 @@ Section:Toggle({ Name = "Healthbar Text",  Default = true,  callback = function(
 Section:Toggle({ Name = "Chams", Default = true, callback = function(v) ESP.Drawing.Chams.Enabled = v; invalidateStyle() end })
 Section:Toggle({ Name = "Thermal Effect",  Default = true,  callback = function(v) ESP.Drawing.Chams.Thermal = v; invalidateStyle() end })
 Section:Toggle({ Name = "Visible Check",   Default = false, callback = function(v) ESP.Drawing.Chams.VisibleCheck = v; invalidateStyle() end })
-local roleSection = Tabs.Visuals:Section({ Name = "Character Colors", Side = "Left" })
+
+-- The place's pickup LocalScript owns the labels and highlights.
+local playerGui = lplayer:WaitForChild("PlayerGui")
+local pickupSection = Tabs.Visuals:Section({ Name = "Pickups", Side = "Left" })
+local pickupToggle
+pickupToggle = pickupSection:Toggle({
+    Name = "Taser Pickups", Flag = "ShowTaserPickups",
+    Default = playerGui:GetAttribute("ShowTaserPickups") == true,
+    Callback = function(enabled)
+        pickupToggle.Enabled = enabled
+        if playerGui:GetAttribute("ShowTaserPickups") == nil then
+            if enabled then
+                Library.Notifications:Create({ Name = "This place hasn't enabled Taser markers.", LifeTime = 3 })
+                task.defer(pickupToggle.Set, false)
+            end
+            return
+        end
+        playerGui:SetAttribute("ShowTaserPickups", enabled)
+    end,
+})
+
+local roleSection = Tabs.Visuals:Section({ Name = "Character Colors", Side = "Right" })
 for _, role in ipairs({"Bleak", "Crew", "Bot"}) do
     roleSection:Label({ Name = role == "Bleak" and "The Bleak" or role }):Colorpicker({ Flag = "RoleColor_" .. role, Color = ROLE_COLORS[role],
         Callback = function(color) ROLE_COLORS[role] = color; invalidateStyle() end })
