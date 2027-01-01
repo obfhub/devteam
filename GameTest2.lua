@@ -706,14 +706,15 @@ local function createTaserPickupMarker(model, part)
 	local highlight = Instance.new("Highlight")
 	highlight.Name = "ObfHub_TaserPickupChams"
 	highlight.Adornee = model
-	highlight.DepthMode = chams.VisibleCheck and Enum.HighlightDepthMode.Occluded or Enum.HighlightDepthMode.AlwaysOnTop
+	highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+	highlight.Enabled = chams.Enabled
 	highlight.FillColor = TASER_COLOR
 	highlight.FillTransparency = 0.55
 	highlight.OutlineColor = TASER_COLOR
 	highlight.OutlineTransparency = 0
-	highlight.Parent = CoreGui2
+	highlight.Parent = Workspace2
 
-	return { Label = label, Text = text, Chams = highlight, Part = part }
+	return { Label = label, Text = text, Chams = highlight }
 end
 
 local function stepTaserPickupESP(camera)
@@ -735,7 +736,7 @@ local function stepTaserPickupESP(camera)
 			end
 			current[model] = true
 			local marker = TaserPickupESP.Markers[model]
-			if not marker or marker.Part ~= part or not marker.Label.Parent or not marker.Chams.Parent then
+			if not marker or not marker.Label.Parent or not marker.Chams.Parent then
 				if marker then
 					marker.Label:Destroy()
 					marker.Chams:Destroy()
@@ -743,11 +744,11 @@ local function stepTaserPickupESP(camera)
 				marker = createTaserPickupMarker(model, part)
 				TaserPickupESP.Markers[model] = marker
 			end
+			marker.Label.Adornee = part
 			marker.Label.MaxDistance = ESP.MaxDistance * 3.5714285714
 			marker.Text.TextSize = ESP.FontSize
 			marker.Chams.Enabled = chams.Enabled
-			marker.Chams.DepthMode = chams.VisibleCheck and Enum.HighlightDepthMode.Occluded
-				or Enum.HighlightDepthMode.AlwaysOnTop
+			marker.Chams.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
 			marker.Chams.FillTransparency = 0.55
 			marker.Chams.OutlineTransparency = 0
 		end
