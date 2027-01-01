@@ -45,7 +45,10 @@ local ESP = {
             Enabled = true,
             HealthText = true,
             HealthTextRGB = Color3.fromRGB(0, 200, 0),
-            Gradient = false,
+            Gradient = true,
+            GradientRGB1 = Color3.fromRGB(255, 0, 0),
+            GradientRGB2 = Color3.fromRGB(255, 255, 0),
+            GradientRGB3 = Color3.fromRGB(0, 200, 0),
         },
         Boxes = {
             Animate = false,
@@ -185,6 +188,10 @@ function PlayerESP:CreateElements()
         Position = UDim2.new(0, -6, 1, 0), BackgroundColor3 = WHITE, BorderSizePixel = 0, Visible = false,
     })
 
+    e.HealthbarGradient = create("UIGradient", {
+        Parent = e.Healthbar, Rotation = 90,
+    })
+
     e.Chams = create("Highlight", {
         Parent = CoreGui2, FillTransparency = 1, OutlineTransparency = 0, Enabled = false,
         DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
@@ -309,13 +316,21 @@ function PlayerESP:UpdateHealth(health, maxHealth)
     self.healthFactor = factor
     local e = self.elements
     e.Healthbar.Size = UDim2.new(0, 2, factor, 0)
-    local color = HEALTH_GREEN
-    if factor <= 0.25 then
-        color = HEALTH_RED
-    elseif factor <= 0.5 then
-        color = HEALTH_YELLOW
+    local color
+    local gradient
+    if factor <= 0.5 then
+        color = HEALTH_RED:Lerp(HEALTH_YELLOW, factor * 2)
+        gradient = ColorSequence.new(color, HEALTH_RED)
+    else
+        color = HEALTH_YELLOW:Lerp(HEALTH_GREEN, (factor - 0.5) * 2)
+        gradient = ColorSequence.new({
+            ColorSequenceKeypoint.new(0, color),
+            ColorSequenceKeypoint.new(1 - 0.5 / factor, HEALTH_YELLOW),
+            ColorSequenceKeypoint.new(1, HEALTH_RED),
+        })
     end
-    e.Healthbar.BackgroundColor3 = color
+    e.Healthbar.BackgroundColor3 = WHITE
+    e.HealthbarGradient.Color = gradient
     local showText = healthbar.HealthText and health < maxHealth
     e.HealthText.Visible = showText
     if showText then
