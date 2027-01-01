@@ -42,28 +42,15 @@ local ESP = {
         Distances = { Enabled = true,  Position = "Text", RGB = Color3.fromRGB(255, 255, 255) },
         Weapons   = { Enabled = true,  WeaponTextRGB = Color3.fromRGB(0, 207, 255) },
         Healthbar = {
-            Enabled      = true,
-            HealthText   = true,
-            Lerp         = false,
-            HealthTextRGB= Color3.fromRGB(242, 0, 255),
-            Width        = 2,
-            Gradient     = true,
-            GradientRGB1 = Color3.fromRGB(200, 0, 0),
-            GradientRGB2 = Color3.fromRGB(131, 1, 125),
-            GradientRGB3 = Color3.fromRGB(255, 0, 242),
+            Enabled = true,
+            HealthText = true,
+            HealthTextRGB = Color3.fromRGB(0, 200, 0),
+            Gradient = false,
         },
         Boxes = {
-            Animate        = true,
-            RotationSpeed  = 300,
-            Gradient       = false,
-            GradientRGB1   = Color3.fromRGB(119, 120, 255),
-            GradientRGB2   = Color3.fromRGB(0, 0, 0),
-            GradientFill   = true,
-            GradientFillRGB1 = Color3.fromRGB(242, 0, 255),
-            GradientFillRGB2 = Color3.fromRGB(0, 0, 0),
-            Filled  = { Enabled = false, Transparency = 0.75, RGB = Color3.fromRGB(0, 0, 0) },
-            Full    = { Enabled = false, RGB = Color3.fromRGB(255, 255, 255) },
-            Corner  = { Enabled = true,  RGB = Color3.fromRGB(255, 255, 255) },
+            Animate = false,
+            Full = { Enabled = true, RGB = Color3.fromRGB(255, 255, 255) },
+            Corner = { Enabled = false },
         },
     },
 }
@@ -91,30 +78,15 @@ local ROLE_COLORS = {
 local SPECIAL_NAME = "ObfHub"
 local WHITE = Color3.fromRGB(255, 255, 255)
 local BLACK = Color3.fromRGB(0, 0, 0)
-local HEALTH_COLORS = {
-    Color3.fromRGB(255, 0, 0), Color3.fromRGB(255, 170, 0),
-    Color3.fromRGB(255, 255, 0), Color3.fromRGB(0, 255, 0),
-}
+local HEALTH_RED = Color3.fromRGB(255, 0, 0)
+local HEALTH_YELLOW = Color3.fromRGB(255, 255, 0)
+local HEALTH_GREEN = Color3.fromRGB(0, 200, 0)
 local styleVersion = 0
-local style = {Version = -1}
 local espGui
 local frame = {}
-local rotationAngle = -45
 
 local function invalidateStyle()
     styleVersion += 1
-end
-
-local function refreshStyle()
-    if style.Version == styleVersion then return end
-    style.Version = styleVersion
-    style.BoxOutline = ColorSequence.new(boxes.GradientRGB1, boxes.GradientRGB2)
-    style.BoxFill = ColorSequence.new(boxes.GradientFillRGB1, boxes.GradientFillRGB2)
-    style.Health = ColorSequence.new({
-        ColorSequenceKeypoint.new(0, healthbar.GradientRGB1),
-        ColorSequenceKeypoint.new(0.5, healthbar.GradientRGB2),
-        ColorSequenceKeypoint.new(1, healthbar.GradientRGB3),
-    })
 end
 
 local function getRole(character)
@@ -194,12 +166,10 @@ function PlayerESP:CreateElements()
         Parent = container, Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
         BorderSizePixel = 0, Visible = false, ZIndex = 1,
     })
-    e.BoxGradient = create("UIGradient", {Parent = e.Box, Enabled = false, Rotation = -45})
     e.BoxOutline = create("UIStroke", {
         Parent = e.Box, Enabled = false, Thickness = 1, Transparency = 0,
         LineJoinMode = Enum.LineJoinMode.Miter, ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
     })
-    e.BoxOutlineGradient = create("UIGradient", {Parent = e.BoxOutline, Enabled = false, Rotation = -45})
 
     e.BehindHealthbar = create("Frame", {
         Parent = container, ZIndex = 1, Position = UDim2.fromOffset(-7, -1),
@@ -213,23 +183,13 @@ function PlayerESP:CreateElements()
         Parent = container, ZIndex = 2, AnchorPoint = Vector2.new(0, 1),
         Position = UDim2.new(0, -6, 1, 0), BackgroundColor3 = WHITE, BorderSizePixel = 0, Visible = false,
     })
-    e.HealthbarGradient = create("UIGradient", {Parent = e.Healthbar, Rotation = -90})
 
     e.Chams = create("Highlight", {
         Parent = CoreGui2, FillTransparency = 1, OutlineTransparency = 0, Enabled = false,
         DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
     })
 
-    e.Corners = {}
-    for _, point in ipairs({Vector2.new(0, 0), Vector2.new(1, 0), Vector2.new(0, 1), Vector2.new(1, 1)}) do
-        local position = UDim2.fromScale(point.X, point.Y)
-        for _, size in ipairs({UDim2.new(0.2, 0, 0, 1), UDim2.new(0, 1, 0.2, 0)}) do
-            table.insert(e.Corners, create("Frame", {
-                Parent = container, Position = position, AnchorPoint = point, Size = size,
-                BackgroundColor3 = boxes.Corner.RGB, BorderSizePixel = 0, Visible = false, ZIndex = 2,
-            }))
-        end
-    end
+
 end
 
 function PlayerESP:ApplyStyle()
@@ -247,24 +207,12 @@ function PlayerESP:ApplyStyle()
         label.TextSize = ESP.FontSize
     end
 
-    e.Box.Visible = boxes.Full.Enabled or boxes.Filled.Enabled
+    e.Box.Visible = boxes.Full.Enabled
     e.BoxOutline.Enabled = boxes.Full.Enabled
-    e.BoxOutline.Color = color
-    e.BoxOutlineGradient.Enabled = false
-    e.BoxOutlineGradient.Color = style.BoxOutline
-    e.BoxGradient.Enabled = boxes.Filled.Enabled and boxes.GradientFill
-    e.BoxGradient.Color = style.BoxFill
-    e.Box.BackgroundColor3 = boxes.GradientFill and WHITE or boxes.Filled.RGB
-    e.Box.BackgroundTransparency = boxes.Filled.Enabled and boxes.Filled.Transparency or 1
-    for _, corner in ipairs(e.Corners) do
-        corner.Visible = boxes.Corner.Enabled
-        corner.BackgroundColor3 = color
-    end
+    e.BoxOutline.Color = WHITE
 
     e.Healthbar.Visible = healthbar.Enabled
     e.BehindHealthbar.Visible = healthbar.Enabled
-    e.HealthbarGradient.Enabled = healthbar.Gradient
-    e.HealthbarGradient.Color = style.Health
     if not healthbar.Enabled then e.HealthText.Visible = false end
 
     e.Chams.Enabled = chams.Enabled
@@ -349,12 +297,19 @@ function PlayerESP:UpdateHealth(health, maxHealth)
     self.healthFactor = factor
     local e = self.elements
     e.Healthbar.Size = UDim2.new(0, 2, factor, 0)
+    local color = HEALTH_GREEN
+    if factor <= 0.25 then
+        color = HEALTH_RED
+    elseif factor <= 0.5 then
+        color = HEALTH_YELLOW
+    end
+    e.Healthbar.BackgroundColor3 = color
     local showText = healthbar.HealthText and health < maxHealth
     e.HealthText.Visible = showText
     if showText then
         e.HealthText.Position = UDim2.new(0, -20, 1 - factor, 0)
         e.HealthText.Text = tostring(math.floor(factor * 100))
-        e.HealthText.TextColor3 = healthbar.Lerp and HEALTH_COLORS[math.min(4, math.floor(factor * 4) + 1)] or healthbar.HealthTextRGB
+        e.HealthText.TextColor3 = color
     end
 end
 
@@ -370,7 +325,7 @@ function PlayerESP:UpdateFade(distance)
     e.HealthText.TextTransparency = fade
     e.BehindHealthbar.BackgroundTransparency = fade
     e.Healthbar.BackgroundTransparency = fade
-    for _, corner in ipairs(e.Corners) do corner.BackgroundTransparency = fade end
+    e.BoxOutline.Transparency = fade
 end
 
 function PlayerESP:HideAll()
@@ -414,14 +369,6 @@ function PlayerESP:Step()
             e.Chams.OutlineTransparency = chams.Outline_Transparency * frame.chamsAlpha * 0.01
         end
     end
-    if (boxes.Full.Enabled and boxes.Gradient) or (boxes.Filled.Enabled and boxes.GradientFill) then
-        if self.rotation ~= frame.rotation then
-            self.rotation = frame.rotation
-            e.BoxGradient.Rotation = frame.rotation
-            e.BoxOutlineGradient.Rotation = frame.rotation
-        end
-    end
-
     local showHealth = healthbar.Enabled and health ~= nil
     e.Healthbar.Visible = showHealth
     e.BehindHealthbar.Visible = showHealth
@@ -499,14 +446,13 @@ end
 
 local nextCharacterRefresh = 0
 
-Library:Connection(RunService2.RenderStepped, function(dt)
+Library:Connection(RunService2.RenderStepped, function()
     if not ESP.Enabled or not ESP.AutoStep then return end
     local camera = Workspace2.CurrentCamera
     if not camera then
         for _, esp in pairs(TrackedPlayers) do esp:HideAll() end
         return
     end
-    refreshStyle()
     frame.now = tick()
     frame.camera = camera
     frame.cameraPosition = camera.CFrame.Position
@@ -517,12 +463,6 @@ Library:Connection(RunService2.RenderStepped, function(dt)
         refreshCharacters()
     end
     frame.chamsAlpha = chams.Thermal and math.max(0, math.atan(math.sin(frame.now * 2)) * 2 / math.pi) or 1
-    if boxes.Animate and ((boxes.Full.Enabled and boxes.Gradient) or (boxes.Filled.Enabled and boxes.GradientFill)) then
-        rotationAngle += dt * boxes.RotationSpeed * math.cos(math.pi / 4 * frame.now - math.pi / 2)
-    else
-        rotationAngle = -45
-    end
-    frame.rotation = rotationAngle
     for _, esp in pairs(TrackedPlayers) do esp:Step() end
 end)
 
@@ -551,19 +491,10 @@ Section:Toggle({ Name = "Enable ESP",      Default = false,                     
 Section:Slider({ Name = "Max Distance",    Flag = "ESP_MaxDist", Min = 0, Max = 800, Default = 200, Decimal = 1, Callback = function(v) ESP.MaxDistance = v end })
 Section:Toggle({ Name = "Team Check",      Default = false,                          callback = function(v) ESP.TeamCheck = v end })
 
-local boxesFillT = Section:Toggle({ Name = "Boxes Fill", Default = false, callback = function(v) ESP.Drawing.Boxes.Filled.Enabled = v; invalidateStyle() end })
-boxesFillT:Colorpicker({ Name = "Fill 1", Flag = "BF1", Color = ESP.Drawing.Boxes.GradientFillRGB1, Callback = function(c) ESP.Drawing.Boxes.GradientFillRGB1 = c; invalidateStyle() end })
-boxesFillT:Colorpicker({ Name = "Fill 2", Flag = "BF2", Color = ESP.Drawing.Boxes.GradientFillRGB2, Callback = function(c) ESP.Drawing.Boxes.GradientFillRGB2 = c; invalidateStyle() end })
-
-Section:Toggle({ Name = "Boxes Animate",   Default = true,  callback = function(v) ESP.Drawing.Boxes.Animate = v; invalidateStyle() end })
-Section:Dropdown({ Name = "Box Type", Flag = "BoxType", Options = {"Full","Corners","Disabled"}, Default = "Corners",
-    Callback = function(o)
-        if o == "Full"     then ESP.Drawing.Boxes.Full.Enabled=true;  ESP.Drawing.Boxes.Corner.Enabled=false
-        elseif o=="Corners"    then ESP.Drawing.Boxes.Full.Enabled=false; ESP.Drawing.Boxes.Corner.Enabled=true
-        elseif o=="Disabled"   then ESP.Drawing.Boxes.Full.Enabled=false; ESP.Drawing.Boxes.Corner.Enabled=false end
-        invalidateStyle()
-    end
-})
+Section:Toggle({ Name = "Full Boxes", Flag = "FullBoxes", Default = true, Callback = function(v)
+    boxes.Full.Enabled = v
+    invalidateStyle()
+end })
 
 Section:Toggle({ Name = "Show Names",      Default = true,  callback = function(v) ESP.Drawing.Names.Enabled = v; invalidateStyle() end })
 
@@ -572,12 +503,8 @@ weapT:Colorpicker({ Name = "Weapon Color", Flag = "WeapC", Color = ESP.Drawing.W
 
 Section:Toggle({ Name = "Distance",        Default = true,  callback = function(v) ESP.Drawing.Distances.Enabled = v; invalidateStyle() end })
 
-local healthT = Section:Toggle({ Name = "Healthbar", Default = true, callback = function(v) ESP.Drawing.Healthbar.Enabled = v; invalidateStyle() end })
+Section:Toggle({ Name = "Healthbar", Default = true, callback = function(v) ESP.Drawing.Healthbar.Enabled = v; invalidateStyle() end })
 Section:Toggle({ Name = "Healthbar Text",  Default = true,  callback = function(v) ESP.Drawing.Healthbar.HealthText = v; invalidateStyle() end })
-healthT:Colorpicker({ Name = "HP G1", Flag = "G1", Color = ESP.Drawing.Healthbar.GradientRGB1, Callback = function(c) ESP.Drawing.Healthbar.GradientRGB1 = c; invalidateStyle() end })
-healthT:Colorpicker({ Name = "HP G2", Flag = "G2", Color = ESP.Drawing.Healthbar.GradientRGB2, Callback = function(c) ESP.Drawing.Healthbar.GradientRGB2 = c; invalidateStyle() end })
-healthT:Colorpicker({ Name = "HP G3", Flag = "G3", Color = ESP.Drawing.Healthbar.GradientRGB3, Callback = function(c) ESP.Drawing.Healthbar.GradientRGB3 = c; invalidateStyle() end })
-
 Section:Toggle({ Name = "Chams", Default = true, callback = function(v) ESP.Drawing.Chams.Enabled = v; invalidateStyle() end })
 Section:Toggle({ Name = "Thermal Effect",  Default = true,  callback = function(v) ESP.Drawing.Chams.Thermal = v; invalidateStyle() end })
 Section:Toggle({ Name = "Visible Check",   Default = false, callback = function(v) ESP.Drawing.Chams.VisibleCheck = v; invalidateStyle() end })
