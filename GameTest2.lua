@@ -300,9 +300,12 @@ end
 
 function PlayerESP:UpdateName(distance)
     local nameDistance = distances.Enabled and distances.Position == "Text" and math.floor(distance) or nil
-    local role = self.player and self.role or "Bot"
+    local role = self.role == "Bleak" and "The Bleak" or "Crew"
+    if not self.player then
+        role ..= " Bot"
+    end
     local characterName = self.player and self.player.Name or self.character.Name
-    local label = "[" .. (role == "Bleak" and "The Bleak" or role) .. "] " .. escapeRichText(characterName)
+    local label = "[" .. role .. "] " .. escapeRichText(characterName)
     if nameDistance then label ..= string.format(" [%d]", nameDistance) end
     if self.nameText ~= label then
         self.nameText = label
