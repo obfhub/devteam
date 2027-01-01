@@ -474,15 +474,105 @@ local function setESPEnabled(enabled)
     end
 end
 
+local TASER_COLOR = Color3.fromRGB(0, 207, 255)
+local TaserPickupESP = { Enabled = true, Markers = {} }
+
+local function clearTaserPickupMarkers()
+    for model, marker in pairs(TaserPickupESP.Markers) do
+        marker.Label:Destroy()
+        marker.Chams:Destroy()
+        TaserPickupESP.Markers[model] = nil
+    end
+end
+
+local function createTaserPickupMarker(model, part)
+    local label = Instance.new("BillboardGui")
+    label.Name = "ObfHub_TaserPickupLabel"
+    label.Adornee = part
+    label.Size = UDim2.fromOffset(100, 20)
+    label.StudsOffsetWorldSpace = Vector3.new(0, model:GetExtentsSize().Y * 0.5 + 0.5, 0)
+    label.MaxDistance = ESP.MaxDistance * 3.5714285714
+    label.AlwaysOnTop = true
+    label.Parent = getESPGui()
+
+    local text = Instance.new("TextLabel")
+    text.Name = "Text"
+    text.BackgroundTransparency = 1
+    text.Size = UDim2.fromScale(1, 1)
+    text.Font = Enum.Font.GothamMedium
+    text.Text = "Taser"
+    text.TextColor3 = TASER_COLOR
+    text.TextSize = ESP.FontSize
+    text.TextStrokeColor3 = BLACK
+    text.TextStrokeTransparency = 0.5
+    text.Parent = label
+
+    local highlight = Instance.new("Highlight")
+    highlight.Name = "ObfHub_TaserPickupChams"
+    highlight.Adornee = model
+    highlight.DepthMode = chams.VisibleCheck and Enum.HighlightDepthMode.Occluded or Enum.HighlightDepthMode.AlwaysOnTop
+    highlight.FillColor = TASER_COLOR
+    highlight.FillTransparency = chams.Fill_Transparency * 0.01
+    highlight.OutlineColor = TASER_COLOR
+    highlight.OutlineTransparency = chams.Outline_Transparency * 0.01
+    highlight.Parent = CoreGui2
+
+    return { Label = label, Text = text, Chams = highlight, Part = part }
+end
+
+local function stepTaserPickupESP(camera)
+    if not TaserPickupESP.Enabled or not camera then
+        clearTaserPickupMarkers()
+        return
+    end
+    local map = Workspace2:FindFirstChild("Map")
+    local pickups = map and map:FindFirstChild("Pickups")
+    local current = {}
+    if pickups then
+        for _, model in ipairs(pickups:GetChildren()) do
+            if not model:IsA("Model") or model.Name ~= "Taser" then continue end
+            local part = model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart", true)
+            if not part or (part.Position - camera.CFrame.Position).Magnitude / 3.5714285714 > ESP.MaxDistance then
+                continue
+            end
+            current[model] = true
+            local marker = TaserPickupESP.Markers[model]
+            if not marker or marker.Part ~= part or not marker.Label.Parent or not marker.Chams.Parent then
+                if marker then
+                    marker.Label:Destroy()
+                    marker.Chams:Destroy()
+                end
+                marker = createTaserPickupMarker(model, part)
+                TaserPickupESP.Markers[model] = marker
+            end
+            marker.Label.MaxDistance = ESP.MaxDistance * 3.5714285714
+            marker.Text.TextSize = ESP.FontSize
+            marker.Chams.Enabled = chams.Enabled
+            marker.Chams.DepthMode = chams.VisibleCheck and Enum.HighlightDepthMode.Occluded or Enum.HighlightDepthMode.AlwaysOnTop
+            marker.Chams.FillTransparency = chams.Fill_Transparency * 0.01
+            marker.Chams.OutlineTransparency = chams.Outline_Transparency * 0.01
+        end
+    end
+    for model, marker in pairs(TaserPickupESP.Markers) do
+        if not current[model] then
+            marker.Label:Destroy()
+            marker.Chams:Destroy()
+            TaserPickupESP.Markers[model] = nil
+        end
+    end
+end
+
 local nextCharacterRefresh = 0
 
 Library:Connection(RunService2.RenderStepped, function()
-    if not ESP.Enabled or not ESP.AutoStep then return end
     local camera = Workspace2.CurrentCamera
     if not camera then
         for _, esp in pairs(TrackedPlayers) do esp:HideAll() end
+        stepTaserPickupESP(nil)
         return
     end
+    stepTaserPickupESP(camera)
+    if not ESP.Enabled or not ESP.AutoStep then return end
     frame.now = tick()
     frame.camera = camera
     frame.cameraPosition = camera.CFrame.Position
@@ -500,6 +590,7 @@ local unloadLibrary = Library.Unload
 function Library:Unload()
     for _, esp in pairs(TrackedPlayers) do esp:Destroy() end
     table.clear(TrackedPlayers)
+    clearTaserPickupMarkers()
     if espGui then espGui:Destroy(); espGui = nil end
     return unloadLibrary(self)
 end
@@ -539,16 +630,13 @@ Section:Toggle({ Name = "Chams", Default = true, callback = function(v) ESP.Draw
 Section:Toggle({ Name = "Thermal Effect",  Default = true,  callback = function(v) ESP.Drawing.Chams.Thermal = v; invalidateStyle() end })
 Section:Toggle({ Name = "Visible Check",   Default = false, callback = function(v) ESP.Drawing.Chams.VisibleCheck = v; invalidateStyle() end })
 
--- The place's pickup LocalScript owns the labels and highlights.
-local playerGui = lplayer:WaitForChild("PlayerGui")
 local pickupSection = Tabs.Visuals:Section({ Name = "Pickups", Side = "Left" })
-local pickupToggle
-pickupToggle = pickupSection:Toggle({
+pickupSection:Toggle({
     Name = "Taser Pickups", Flag = "ShowTaserPickups",
-    Default = playerGui:GetAttribute("ShowTaserPickups") == true,
+    Default = TaserPickupESP.Enabled,
     Callback = function(enabled)
-        pickupToggle.Enabled = enabled
-        playerGui:SetAttribute("ShowTaserPickups", enabled)
+        TaserPickupESP.Enabled = enabled
+        if not enabled then clearTaserPickupMarkers() end
     end,
 })
 
