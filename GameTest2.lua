@@ -703,7 +703,8 @@ local function createTaserPickupMarker(model, part)
 	local label = Instance.new("BillboardGui")
 	label.Name = "ObfHub_TaserPickupLabel"
 	label.Adornee = part
-	label.Size = UDim2.fromOffset(100, 20)
+	-- Align the 20 px text at the top to raise it 6 px at any distance.
+	label.Size = UDim2.fromOffset(100, 32)
 	label.StudsOffsetWorldSpace = Vector3.new(0, model:GetExtentsSize().Y * 0.5 + 0.5, 0)
 	label.MaxDistance = ESP.MaxDistance * 3.5714285714
 	label.AlwaysOnTop = true
@@ -712,7 +713,7 @@ local function createTaserPickupMarker(model, part)
 	local text = Instance.new("TextLabel")
 	text.Name = "Text"
 	text.BackgroundTransparency = 1
-	text.Size = UDim2.fromScale(1, 1)
+	text.Size = UDim2.new(1, 0, 0, 20)
 	text.Font = Enum.Font.GothamMedium
 	text.Text = "Taser"
 	text.TextColor3 = TASER_COLOR
@@ -762,7 +763,11 @@ local function stepTaserPickupESP(camera)
 				continue
 			end
 			local part = model.PrimaryPart or model:FindFirstChildWhichIsA("BasePart", true)
-			if not part or (part.Position - camera.CFrame.Position).Magnitude / 3.5714285714 > ESP.MaxDistance then
+			if not part then
+				continue
+			end
+			local distance = (part.Position - camera.CFrame.Position).Magnitude / 3.5714285714
+			if distance > ESP.MaxDistance then
 				continue
 			end
 			current[model] = true
@@ -778,6 +783,11 @@ local function stepTaserPickupESP(camera)
 			marker.Label.Adornee = part
 			marker.Label.MaxDistance = ESP.MaxDistance * 3.5714285714
 			marker.Text.TextSize = ESP.FontSize
+			local meters = distances.Enabled and math.floor(distance) or nil
+			if marker.Meters ~= meters then
+				marker.Meters = meters
+				marker.Text.Text = meters and string.format("Taser [%d]", meters) or "Taser"
+			end
 			marker.Chams.Enabled = true
 			marker.Chams.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
 			marker.Chams.FillTransparency = 0.55
